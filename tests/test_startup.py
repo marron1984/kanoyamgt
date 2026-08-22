@@ -161,3 +161,33 @@ def test_a_missing_database_driver_is_reported_not_raised(db, monkeypatch):
     with TestClient(module.app) as client:
         body = client.get("/api/summary").json()
         assert "起動処理に失敗しました" in body["detail"]
+
+
+def test_the_debug_report_answers_even_when_misconfigured(serverless_without_database):
+    """設定が足りないときこそ診断が要る。案内画面に置き換えられないこと。"""
+
+    client, _ = serverless_without_database
+    body = client.get("/api/debug").json()
+
+    assert body["database"]["configured"] is False
+    assert body["startup_error"]["title"] == "データベースが設定されていません"
+    assert body["config_found"] is True
+    assert body["build"]
+
+
+def test_the_debug_report_never_prints_secret_values(serverless_without_database, monkeypatch):
+    client, _ = serverless_without_database
+    body = client.get("/api/debug").json()
+
+    assert set(body["env_present"].values()) <= {True, False}
+    assert "KANOYA_ACCESS_PASSWORD" in body["env_present"]
+    assert "pw" not in str(body["env_present"])
+
+
+def test_japanese_json_declares_utf8(serverless_without_database):
+    """charset を書かないとブラウザで文字化けする。"""
+
+    client, _ = serverless_without_database
+    response = client.get("/api/summary")
+    assert response.headers["content-type"] == "application/json; charset=utf-8"
+    assert "データベース" in response.json()["detail"]

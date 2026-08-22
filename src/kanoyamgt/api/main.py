@@ -26,7 +26,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from starlette.middleware.sessions import SessionMiddleware
 
 from .. import BUILD_MARKER, __version__
-from ..config import CONFIG_DIR, get_property, get_settings, reload_configs
+from ..config import CONFIG_DIR, DEFAULT_SQLITE_URL, get_property, get_settings, reload_configs
 from ..db import init_db, session_scope
 from ..services.ingest import sync_competitors
 from .routes.prices import router as prices_router
@@ -40,6 +40,10 @@ from .security import (
 )
 
 logger = logging.getLogger(__name__)
+
+#: 日本語を含む JSON を返すときの Content-Type。
+#: charset を書かないと、ブラウザが別の文字コードと推測して文字化けする。
+JSON_UTF8 = "application/json; charset=utf-8"
 
 WEB_DIR = Path(__file__).resolve().parent.parent / "web"
 templates = Jinja2Templates(directory=str(WEB_DIR / "templates"))
@@ -214,7 +218,9 @@ else:  # pragma: no cover - デプロイの取りこぼしを黙って通さな�
 def _setup_response(request: Request, problem: dict[str, str], status: int = 503) -> object:
     if request.url.path.startswith("/api/"):
         return JSONResponse(
-            {"detail": problem["title"], "action": problem.get("action", "")}, status_code=status
+            {"detail": problem["title"], "action": problem.get("action", "")},
+            status_code=status,
+            media_type=JSON_UTF8,
         )
     return templates.TemplateResponse(
         request,
@@ -235,7 +241,12 @@ async def _guard_setup(request: Request, call_next: object) -> object:
     path = request.url.path
     # 静的ファイルは案内画面を読ませるために通す。
     # ヘルスチェックは自前で「異常」を名乗るので、こちらでは触らない。
-    if _STARTUP_ERROR and path != "/api/health" and not path.startswith("/static/"):
+    # 診断と死活監視は、設定が足りていないときこそ答えられる必要がある
+    if (
+        _STARTUP_ERROR
+        and path not in ("/api/health", "/api/debug")
+        and not path.startswith("/static/")
+    ):
         return _setup_response(request, _STARTUP_ERROR)
 
     try:
@@ -261,7 +272,9 @@ async def _not_authenticated(request: Request, _exc: NotAuthenticated) -> object
     """API には 401 を返し、画面からのアクセスはログインへ送る。"""
 
     if request.url.path.startswith("/api/"):
-        return JSONResponse({"detail": "ログインが必要です"}, status_code=401)
+        return JSONResponse(
+        {"detail": "ログインが必要です"}, status_code=401, media_type=JSON_UTF8
+    )
     return RedirectResponse(f"/login?next={request.url.path}", status_code=303)
 
 
@@ -274,8 +287,11 @@ def health() -> JSONResponse:
         return JSONResponse(
             {"status": "error", "detail": _STARTUP_ERROR["title"], "build": BUILD_MARKER},
             status_code=503,
+            media_type=JSON_UTF8,
         )
-    return JSONResponse({"status": "ok", "version": __version__, "build": BUILD_MARKER})
+    return JSONResponse(
+        {"status": "ok", "version": __version__, "build": BUILD_MARKER}, media_type=JSON_UTF8
+    )
 
 
 @app.get("/login", response_class=HTMLResponse)
@@ -335,6 +351,55 @@ def dashboard(
             "principal": principal,
             "can_logout": principal.kind == "operator",
         },
+    )
+
+
+@app.get("/api/debug")
+def debug_report(request: Request) -> JSONResponse:
+    """デプロイ診断。
+
+    `vercel.json` の rewrites で全パスがこの関数に流れるため、
+    独立した関数として置いた `api/debug.py` にはそのままでは届かない。
+    同じ内容をアプリ側からも返せるようにしておく。
+
+    出すのは「何がどう見えているか」だけで、環境変数の値は出さない。
+    """
+
+    import os
+    import sys
+
+    settings = get_settings()
+    watched = (
+        "KANOYA_DATABASE_URL",
+        "POSTGRES_URL",
+        "DATABASE_URL",
+        "KANOYA_ACCESS_PASSWORD",
+        "KANOYA_SECRET_KEY",
+        "KANOYA_API_TOKEN",
+        "KANOYA_AUTO_MIGRATE",
+        "KANOYA_COLLECTORS",
+        "KANOYA_RAKUTEN_APPLICATION_ID",
+        "VERCEL",
+        "VERCEL_ENV",
+    )
+    return JSONResponse(
+        {
+            "build": BUILD_MARKER,
+            "version": __version__,
+            "python": "{}.{}.{}".format(*sys.version_info[:3]),
+            "config_dir": str(CONFIG_DIR),
+            "config_found": CONFIG_DIR.is_dir(),
+            "database": {
+                "configured": settings.database_url != DEFAULT_SQLITE_URL,
+                "driver": settings.sqlalchemy_url.split("://")[0],
+            },
+            "collectors": settings.collector_names,
+            "connector": settings.connector,
+            "auto_migrate": settings.auto_migrate,
+            "startup_error": startup_error(),
+            "env_present": {key: bool(os.environ.get(key)) for key in watched},
+        },
+        media_type=JSON_UTF8,
     )
 
 

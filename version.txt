@@ -1,5 +1,5 @@
 kanoyamgt
-build-marker: 9
+build-marker: 10
 generated: 2026-08-22T15:56:19Z
 
 このファイルは静的ファイルとして配信されます（サーバレス関数を通りません）。
