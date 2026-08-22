@@ -18,6 +18,7 @@ import logging
 import signal
 import sys
 
+from apscheduler.schedulers.base import BaseScheduler
 from apscheduler.schedulers.blocking import BlockingScheduler
 from apscheduler.triggers.cron import CronTrigger
 
@@ -56,15 +57,20 @@ def publish_batch() -> None:
         logger.exception("自動反映が失敗しました")
 
 
-def build_scheduler() -> BlockingScheduler:
-    settings = get_settings()
-    scheduler = BlockingScheduler(timezone=settings.timezone)
+def configure(scheduler: BaseScheduler) -> BaseScheduler:
+    """ジョブを登録する。
+
+    常駐プロセス（`python -m kanoyamgt.jobs.scheduler`）でも、
+    Web アプリに相乗りする BackgroundScheduler でも同じ設定を使えるように分けてある。
+    """
+
     scheduler.add_job(
         morning_batch,
         CronTrigger(hour=5, minute=30),
         id="morning_batch",
         max_instances=1,
         coalesce=True,
+        replace_existing=True,
     )
     scheduler.add_job(
         publish_batch,
@@ -72,8 +78,13 @@ def build_scheduler() -> BlockingScheduler:
         id="publish_batch",
         max_instances=1,
         coalesce=True,
+        replace_existing=True,
     )
     return scheduler
+
+
+def build_scheduler() -> BlockingScheduler:
+    return configure(BlockingScheduler(timezone=get_settings().timezone))
 
 
 def main() -> None:  # pragma: no cover

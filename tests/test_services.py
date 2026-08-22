@@ -207,3 +207,51 @@ def test_previous_published_price_caps_the_next_move(session, today):
     )
     # 上げ幅上限 15% / 下げ幅上限 10%
     assert 45_000 * 0.90 <= row.recommended_price <= 45_000 * 1.15 + 1_000
+
+
+def test_publish_keeps_the_generated_csv_in_the_database(session, today, tmp_path, monkeypatch):
+    """ホスティング上でディスクが消えても、送った CSV を取り直せること。"""
+
+    from datetime import timedelta
+
+    from kanoyamgt.models import ExportFile
+
+    monkeypatch.setattr("kanoyamgt.connectors.csv_export.EXPORT_DIR", tmp_path)
+
+    recommend.generate(session, as_of=today, horizon_days=3)
+    target = next(
+        r
+        for r in recommend.latest_recommendations(session, today, today + timedelta(days=3))
+        if r.status == "pending"
+    )
+    recommend.decide(session, target.id, "approve")
+
+    result = publish_svc.publish(
+        session,
+        date_from=today,
+        date_to=today + timedelta(days=3),
+        connector_name="csv",
+    )
+    assert result["export_id"] is not None
+
+    export = session.get(ExportFile, result["export_id"])
+    assert export.row_count == result["published"]
+    assert str(int(target.recommended_price)) in export.content
+    assert export.filename.startswith("rates_")
+
+
+def test_dryrun_publish_produces_no_export_file(session, today):
+    from datetime import timedelta
+
+    recommend.generate(session, as_of=today, horizon_days=2)
+    target = next(
+        r
+        for r in recommend.latest_recommendations(session, today, today + timedelta(days=2))
+        if r.status == "pending"
+    )
+    recommend.decide(session, target.id, "approve")
+
+    result = publish_svc.publish(
+        session, date_from=today, date_to=today + timedelta(days=2), connector_name="dryrun"
+    )
+    assert result["export_id"] is None

@@ -15,10 +15,15 @@ dependencies = [
     "pyyaml>=6.0",
     "python-dateutil>=2.9",
     "apscheduler>=3.10",
+    "itsdangerous>=2.1",
+    "python-multipart>=0.0.9",
 ]
+
 
 [project.optional-dependencies]
 dev = ["pytest>=8.0", "ruff>=0.4"]
+# PostgreSQL でホスティングする場合: pip install -e ".[postgres]"
+postgres = ["psycopg[binary]>=3.1"]
 
 [project.scripts]
 kanoya = "kanoyamgt.cli:app"

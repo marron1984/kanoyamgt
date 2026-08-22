@@ -17,7 +17,7 @@ from sqlalchemy.orm import Session
 from ..clock import now_utc, today
 from ..config import get_pricing_config, get_property, get_settings
 from ..connectors import RateUpdate, build_connector
-from ..models import Inventory, JobRun, PriceRecommendation, PublishLog
+from ..models import ExportFile, Inventory, JobRun, PriceRecommendation, PublishLog
 from .recommend import decide, latest_recommendations
 
 logger = logging.getLogger(__name__)
@@ -119,6 +119,8 @@ def publish(
         else:
             errors += 1
 
+    export_id = _store_export(session, connector, connector_name, published)
+
     session.flush()
     summary = {
         "connector": connector_name,
@@ -127,12 +129,35 @@ def publish(
         "date_from": date_from.isoformat(),
         "date_to": date_to.isoformat(),
         "actor": actor,
+        "export_id": export_id,
     }
     job.finished_at = now_utc()
     job.status = "error" if errors else "ok"
     job.detail = summary
     session.flush()
     return summary
+
+
+def _store_export(session: Session, connector, connector_name: str, rows: int) -> int | None:
+    """コネクタが CSV を作ったなら、その中身を DB に残す。
+
+    ホスティング上のディスクは再起動で消えるので、
+    「先週アップロードしたのと同じ CSV をもう一度出す」がファイルではできない。
+    """
+
+    content = getattr(connector, "last_content", None)
+    if not content:
+        return None
+
+    export = ExportFile(
+        filename=getattr(connector, "last_filename", "rates.csv"),
+        connector=connector_name,
+        row_count=rows,
+        content=content,
+    )
+    session.add(export)
+    session.flush()
+    return export.id
 
 
 def _apply_current_rate(session: Session, stay_date: date, room_code: str, price: float) -> None:

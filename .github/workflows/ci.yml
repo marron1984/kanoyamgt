@@ -1,0 +1,70 @@
+name: CI
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: 依存をインストール
+        run: pip install -e ".[dev]"
+
+      - name: 静的チェック
+        run: python -m ruff check src tests
+
+      - name: テスト
+        run: python -m pytest -q
+
+      - name: 一通り動くことを確認（サンプルデータで収集→推奨→承認→反映）
+        run: |
+          kanoya demo --days 30
+          kanoya approve --days 14 --max-change 0.05
+          kanoya publish --days 14
+
+  docker:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: イメージをビルド
+        run: docker build -t kanoya:ci .
+
+      - name: 起動してヘルスチェックが通ることを確認
+        run: |
+          docker run -d --name kanoya-ci -p 8000:8000 \
+            -e KANOYA_ACCESS_PASSWORD=ci-password \
+            -e KANOYA_SECRET_KEY=ci-secret \
+            kanoya:ci
+          for i in $(seq 1 20); do
+            if curl -fsS http://127.0.0.1:8000/api/health > /dev/null; then
+              echo "起動を確認しました"
+              break
+            fi
+            sleep 3
+          done
+          curl -fsS http://127.0.0.1:8000/api/health
+
+      - name: 認証されていないアクセスが拒否されることを確認
+        run: |
+          code=$(curl -s -o /dev/null -w "%{http_code}" http://127.0.0.1:8000/api/summary)
+          echo "GET /api/summary -> $code"
+          test "$code" = "401"
+
+      - name: ログを表示して後片付け
+        if: always()
+        run: |
+          docker logs kanoya-ci || true
+          docker rm -f kanoya-ci || true

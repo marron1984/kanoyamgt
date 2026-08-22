@@ -14,7 +14,43 @@
 
 ---
 
-## 30秒で動かす
+## ネット上だけで完結します
+
+ローカルに Python を入れる必要はありません。ブラウザだけで運用に入れます。
+
+```
+GitHub（コードと設定）
+   │ push すると自動デプロイ
+   ▼
+Render（Webアプリ + PostgreSQL）  ← 女将・支配人がブラウザ／スマホから承認
+   ▲
+   │ 毎朝 5:30 JST に API を叩く
+GitHub Actions（日次バッチ）
+```
+
+| やること | 場所 |
+| --- | --- |
+| 提案を見る・承認する | ダッシュボード（スマホ可） |
+| 反映用CSVを落とす | 「承認済みを反映」を押すと自動でダウンロード |
+| 設定を変える | GitHub の Web エディタで `config/*.yaml` を編集 → 自動で再デプロイ |
+| バッチが動いたか確認 | GitHub の Actions タブ |
+
+**手順は [docs/deployment.md](docs/deployment.md)**（所要 20〜30分、すべてブラウザ）。
+Render 以外に Railway / Fly.io / Cloud Run / VPS でも同じ `Dockerfile` で動きます。
+
+> スケジューラを GitHub Actions に置いているのは、無料枠の Web ホスティングが
+> アイドルでプロセスを止めてしまい、アプリ内 cron が当てにならないためです。
+
+### 公開時の守り
+
+価格を各OTAに配信するボタンがある画面なので、URL を知られただけで押せる状態にはしていません。
+
+- 画面は共有パスワードでログイン（署名付きセッション Cookie、5回失敗で5分ロックアウト）
+- 日次バッチは `Authorization: Bearer` トークン
+- `KANOYA_ACCESS_PASSWORD` を設定し忘れたまま公開した場合、**開けっ放しにはならず** 外部アクセスを 503 で拒否します
+- `/docs` `/openapi.json` は既定で無効
+
+## 手元で動かす（開発・動作確認）
 
 ```bash
 python -m pip install -e ".[dev]"
@@ -25,25 +61,23 @@ kanoya serve         # http://127.0.0.1:8000 でダッシュボード
 ```
 
 `kanoya demo` はサンプル生成器で競合価格と在庫を作ります。本番データには一切触れません。
+パスワード未設定でもローカルからは素通しで入れます。
 
-## 本番の初期設定
+## 施設情報を実態に合わせる
 
-1. **楽天ウェブサービスのアプリIDを取得** — https://webservice.rakuten.co.jp/
-   `.env` の `KANOYA_RAKUTEN_APPLICATION_ID` に設定し、`KANOYA_COLLECTORS=rakuten,manual` に変更します。
-2. **競合の施設番号を埋める** — `config/competitors.yaml` の `rakuten_hotel_no`。
-   ```bash
-   kanoya competitors resolve "ふふ奈良"
-   ```
-   で番号を引けます（楽天の施設ページ `travel.rakuten.co.jp/HOTEL/<番号>/` の番号でも可）。
-3. **自社の客室と料金を実態に合わせる** — `config/property.yaml`。
+デプロイ後、GitHub の Web エディタで直接編集できます。
+
+1. **自社の客室と料金** — `config/property.yaml`。
    初期値は公開情報だけを根拠にした仮値なので、**必ず実際の客室名・基準料金・下限/上限で上書きしてください**。
-4. **在庫を入れる** — PMS から出した CSV を `kanoya import-inventory data/inventory.csv` で取り込みます
+2. **競合の施設番号** — `config/competitors.yaml` の `rakuten_hotel_no`。
+   楽天の施設ページ `travel.rakuten.co.jp/HOTEL/<番号>/` の番号です。
+   手元にCLIがあれば `kanoya competitors resolve "ふふ奈良"` でも引けます。
+3. **楽天ウェブサービスのアプリID** — https://webservice.rakuten.co.jp/ で無料発行。
+   環境変数 `KANOYA_RAKUTEN_APPLICATION_ID` に設定し、`KANOYA_COLLECTORS` を
+   `sample` から `rakuten,manual` に変えると本物の競合価格が入ります。
+4. **在庫** — PMS から出した CSV を `kanoya import-inventory` で取り込みます
    （フォーマットは `data/inventory.csv.example`）。
-5. **毎朝の実行を仕込む**
-   ```cron
-   30 5 * * * cd /srv/kanoyamgt && /usr/bin/env kanoya daily >> /var/log/kanoya.log 2>&1
-   ```
-   常駐プロセスで回したい場合は `python -m kanoyamgt.jobs.scheduler`。
+   将来サイトコントローラーAPIが繋がれば自動取得に置き換わります。
 
 ## 日々の運用
 
@@ -53,7 +87,7 @@ kanoya serve         # http://127.0.0.1:8000 でダッシュボード
 | 推奨価格を計算し直す | `kanoya recommend` ／「推奨を再計算」 |
 | 提案を確認する | ダッシュボードのカレンダー。セルをクリックすると係数の内訳が出ます |
 | 小さい変更をまとめて承認 | `kanoya approve --days 14 --max-change 0.05` ／「まとめて承認」 |
-| 反映する | `kanoya publish`（既定は `exports/` に CSV 出力） |
+| 反映する | ダッシュボードの「承認済みを反映」（CSVが自動で落ちてくる）／ `kanoya publish` |
 | 会議用に出す | ダッシュボードの「CSV」 |
 
 詳しい手順は [docs/operations.md](docs/operations.md) を参照してください。
@@ -74,6 +108,9 @@ kanoya serve         # http://127.0.0.1:8000 でダッシュボード
 ## 構成
 
 ```
+.github/workflows/ CI と日次バッチ（GitHub Actions）
+Dockerfile        どのコンテナホスティングでも動く実行環境
+render.yaml       Render Blueprint（Webアプリ + Postgres を一括作成）
 config/           運用者が育てる設定（施設・競合・価格係数・イベント）
 src/kanoyamgt/
   collectors/     レート収集（楽天API / 手入力CSV / サンプル生成）
@@ -82,8 +119,8 @@ src/kanoyamgt/
   connectors/     サイトコントローラー連携（CSV / dryrun / HTTP骨格）
   api/ web/       FastAPI とダッシュボード
   jobs/           日次バッチ
-tests/            71件。価格ロジックは全部ここで固定している
-docs/             設計・運用・連携ロードマップ
+tests/            90件。価格ロジックと認証は全部ここで固定している
+docs/             設計・運用・デプロイ・連携ロードマップ
 ```
 
 ## サイトコントローラー連携について
@@ -99,9 +136,22 @@ OTA サイトの HTML スクレイピングは各社の利用規約で禁止さ�
 公式 API に載らない販路（一休・Relux・公式直販など）は、手入力 CSV
 （`data/manual_rates.csv`、フォーマットは `.example` を参照）で補う設計です。
 
+## ドキュメント
+
+| | |
+| --- | --- |
+| [docs/deployment.md](docs/deployment.md) | ネット上だけで立ち上げる手順・費用・セキュリティ |
+| [docs/operations.md](docs/operations.md) | 日次/週次/月次の運用とトラブル対応 |
+| [docs/pricing-model.md](docs/pricing-model.md) | 各係数の意味とチューニングの考え方 |
+| [docs/architecture.md](docs/architecture.md) | レイヤ構成とデータの流れ |
+| [docs/site-controller.md](docs/site-controller.md) | サイトコントローラー接続への移行手順 |
+
 ## 開発
 
 ```bash
 python -m pytest        # テスト
 python -m ruff check .  # 静的チェック
+docker build -t kanoya . && docker run -p 8000:8000 kanoya
 ```
+
+push すると GitHub Actions が ruff・pytest・Docker ビルド・起動確認まで回します。

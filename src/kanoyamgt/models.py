@@ -202,6 +202,24 @@ class PublishLog(Base):
     published_at: Mapped[datetime] = mapped_column(DateTime, default=now_utc)
 
 
+class ExportFile(Base):
+    """反映のたびに生成した CSV の実体。
+
+    ホスティング上ではコンテナのディスクが再起動で消えるため、
+    「先週どの内容をアップロードしたか」をファイルとして残せない。
+    送った中身そのものを DB に持たせて、いつでも同じものを取り直せるようにする。
+    """
+
+    __tablename__ = "export_files"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=now_utc, index=True)
+    filename: Mapped[str] = mapped_column(String(255))
+    connector: Mapped[str] = mapped_column(String(32))
+    row_count: Mapped[int] = mapped_column(Integer, default=0)
+    content: Mapped[str] = mapped_column(Text)
+
+
 class JobRun(Base):
     """バッチの実行記録（毎朝ちゃんと動いたかを確認するため）。"""
 

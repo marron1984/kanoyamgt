@@ -1,0 +1,65 @@
+# Render Blueprint
+#
+#   https://dashboard.render.com/blueprints から このリポジトリを選ぶだけで、
+#   Web サービスと PostgreSQL がまとめて立ち上がる。ローカル環境は不要。
+#
+#   デプロイ後、Render のダッシュボードで自動生成された
+#   KANOYA_ACCESS_PASSWORD（ログイン用）と KANOYA_API_TOKEN（GitHub Actions 用）
+#   を控えてください。手順は docs/deployment.md を参照。
+
+databases:
+  - name: kanoya-db
+    databaseName: kanoya
+    user: kanoya
+    # free は 30 日で失効する検証用。本番運用では有料プランに上げること。
+    plan: free
+
+services:
+  - type: web
+    name: kanoya-pricing
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    # free はアクセスが無いとスリープする（復帰に約1分）。
+    # 日次バッチは GitHub Actions 側から起こす前提にしてある。
+    plan: free
+    region: singapore
+    healthCheckPath: /api/health
+    autoDeploy: true
+    envVars:
+      - key: KANOYA_DATABASE_URL
+        fromDatabase:
+          name: kanoya-db
+          property: connectionString
+
+      # --- 自動生成される秘密（Render のダッシュボードで確認する）---
+      - key: KANOYA_ACCESS_PASSWORD   # ダッシュボードのログインパスワード
+        generateValue: true
+      - key: KANOYA_API_TOKEN         # GitHub Actions からジョブを叩くトークン
+        generateValue: true
+      - key: KANOYA_SECRET_KEY        # セッション Cookie の署名鍵
+        generateValue: true
+
+      # --- 運用設定 ---
+      - key: KANOYA_TIMEZONE
+        value: Asia/Tokyo
+      - key: KANOYA_HORIZON_DAYS
+        value: "120"
+      - key: KANOYA_CONNECTOR
+        value: csv
+      - key: KANOYA_AUTO_PUBLISH
+        value: "false"
+      # スリープするプランではアプリ内 cron が当てにならないので止めておく。
+      # 常時起動プランに上げたら true にしてもよい。
+      - key: KANOYA_ENABLE_SCHEDULER
+        value: "false"
+
+      # --- 手で入れるもの ---
+      # 楽天ウェブサービスのアプリID（https://webservice.rakuten.co.jp/）
+      - key: KANOYA_RAKUTEN_APPLICATION_ID
+        sync: false
+      # アプリIDを入れたら sample から rakuten,manual に変える
+      - key: KANOYA_COLLECTORS
+        value: sample
+      # デプロイ後に払い出された URL を入れる（Cookie を Secure にするため）
+      - key: KANOYA_PUBLIC_BASE_URL
+        sync: false

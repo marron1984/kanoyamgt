@@ -13,7 +13,7 @@ from sqlalchemy.orm import Session
 from ...clock import today as business_today
 from ...config import get_competitors, get_property, get_settings
 from ...db import get_session
-from ...models import Inventory, JobRun, MarketDaily, PriceRecommendation
+from ...models import ExportFile, Inventory, JobRun, MarketDaily, PriceRecommendation
 from ...pricing import calendar as cal
 from ...services import ingest, recommend
 from ...services import publish as publish_svc
@@ -69,11 +69,6 @@ def _to_market_out(row: MarketDaily) -> MarketOut:
 
 
 # ----------------------------------------------------------------------
-@router.get("/health")
-def health() -> dict:
-    return {"status": "ok"}
-
-
 @router.get("/property", response_model=PropertyOut)
 def property_info() -> PropertyOut:
     prop = get_property()
@@ -268,6 +263,42 @@ def job_publish(body: JobIn | None = None, session: Session = Depends(get_sessio
         )
     except RuntimeError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.get("/exports")
+def list_exports(limit: int = Query(20, ge=1, le=100), session: Session = Depends(get_session)) -> list[dict]:
+    """過去に生成した反映用CSVの一覧。"""
+
+    rows = session.scalars(
+        select(ExportFile).order_by(ExportFile.id.desc()).limit(limit)
+    ).all()
+    return [
+        {
+            "id": r.id,
+            "filename": r.filename,
+            "connector": r.connector,
+            "row_count": r.row_count,
+            "created_at": r.created_at.isoformat(),
+        }
+        for r in rows
+    ]
+
+
+@router.get("/exports/{export_id}")
+def download_export(export_id: int, session: Session = Depends(get_session)) -> StreamingResponse:
+    """反映用CSVを取り出す。
+
+    ホスティング上ではディスクが消えるため、DB に残した中身から復元する。
+    """
+
+    row = session.get(ExportFile, export_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail="CSVが見つかりません")
+    return StreamingResponse(
+        iter([row.content.encode("utf-8-sig")]),
+        media_type="text/csv",
+        headers={"Content-Disposition": f'attachment; filename="{row.filename}"'},
+    )
 
 
 @router.get("/export.csv")

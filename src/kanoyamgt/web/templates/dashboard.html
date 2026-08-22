@@ -13,6 +13,7 @@
   <span class="sub">ダイレクトプライシング・ダッシュボード</span>
   <span class="spacer"></span>
   <span class="sub">反映先: {{ connector }}{% if auto_publish %}（自動反映 ON）{% else %}（承認制）{% endif %}</span>
+  {% if can_logout %}<a class="logout" href="/logout">ログアウト</a>{% endif %}
 </header>
 
 <main>
@@ -216,6 +217,9 @@ document.getElementById("approve").onclick = e => busy(e.target, "承認中…",
 document.getElementById("publish").onclick = e => busy(e.target, "反映中…", async () => {
   const r = await api("/api/jobs/publish", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
   toast(r.message || `${r.published}件を反映しました（${r.connector}）`);
+  // CSV運用のときは、生成された取り込み用ファイルをそのまま落とす。
+  // ホスティング上ではサーバのディスクに残らないため DB から取り出している。
+  if (r.export_id) window.location = `/api/exports/${r.export_id}`;
   await loadCalendar(); await loadSummary();
 });
 document.getElementById("export").onclick = () => {

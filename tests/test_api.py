@@ -134,3 +134,29 @@ def test_summary_counts_pending_proposals(client, seeded):
     assert body["property_name"] == "奈良春日 鹿のや"
     assert body["total"] >= body["pending"]
     assert body["connector"] == "dryrun"
+
+
+def test_published_csv_can_be_downloaded_again(client, seeded):
+    today = business_today()
+    client.post(
+        "/api/approve-bulk",
+        json={
+            "date_from": today.isoformat(),
+            "date_to": (today + timedelta(days=10)).isoformat(),
+            "max_change": 1.0,
+        },
+    )
+    published = client.post("/api/jobs/publish", json={"days": 10, "connector": "csv"}).json()
+    assert published["published"] > 0
+
+    listing = client.get("/api/exports").json()
+    assert listing and listing[0]["id"] == published["export_id"]
+
+    download = client.get(f"/api/exports/{published['export_id']}")
+    assert download.status_code == 200
+    assert download.content.startswith(b"\xef\xbb\xbf")
+    assert "stay_date" in download.content.decode("utf-8-sig")
+
+
+def test_missing_export_returns_404(client, seeded):
+    assert client.get("/api/exports/999999").status_code == 404

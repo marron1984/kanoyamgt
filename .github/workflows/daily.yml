@@ -1,0 +1,110 @@
+name: 日次プライシング
+
+# 毎朝 05:30 JST（= 20:30 UTC 前日）に、公開中のアプリへジョブを投げる。
+# ホスティングの cron 機能に依存せず、無料枠でも確実に回るようにこの形にしている。
+#
+# 必要な設定（リポジトリの Settings → Secrets and variables → Actions）:
+#   Secrets   KANOYA_APP_URL    例: https://kanoya-pricing.onrender.com
+#             KANOYA_API_TOKEN  Render が自動生成したトークン
+#   Variables KANOYA_AUTO_PUBLISH  "true" にすると承認済みの反映まで自動で行う（既定 false）
+
+on:
+  schedule:
+    - cron: "30 20 * * *"
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: "承認済みの価格を反映するところまで実行する"
+        type: boolean
+        default: false
+
+jobs:
+  pricing:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      APP_URL: ${{ secrets.KANOYA_APP_URL }}
+      TOKEN: ${{ secrets.KANOYA_API_TOKEN }}
+    steps:
+      - name: 設定の確認
+        run: |
+          if [ -z "$APP_URL" ] || [ -z "$TOKEN" ]; then
+            echo "::error::KANOYA_APP_URL と KANOYA_API_TOKEN をリポジトリの Secrets に設定してください"
+            exit 1
+          fi
+
+      - name: アプリを起こす
+        # 無料プランはアイドルでスリープする。復帰に1分ほどかかるので待つ。
+        run: |
+          for i in $(seq 1 20); do
+            if curl -fsS --max-time 20 "$APP_URL/api/health" > /dev/null; then
+              echo "起動を確認しました（${i}回目）"
+              exit 0
+            fi
+            echo "起動待ち… (${i}/20)"
+            sleep 15
+          done
+          echo "::error::アプリが応答しません: $APP_URL"
+          exit 1
+
+      - name: 競合レートを収集
+        run: |
+          curl -fsS --max-time 900 -X POST "$APP_URL/api/jobs/collect" \
+            -H "Authorization: Bearer $TOKEN" \
+            -H "Content-Type: application/json" \
+            -d '{}' | tee collect.json
+          python -c "
+          import json, sys
+          data = json.load(open('collect.json'))
+          print(f\"収集 {data['saved']}件 / 市場サマリ {data.get('market_days')}日分\")
+          if data.get('errors'):
+              print('::warning::' + ' / '.join(data['errors']))
+          "
+
+      - name: 推奨価格を再計算
+        run: |
+          curl -fsS --max-time 900 -X POST "$APP_URL/api/jobs/recommend" \
+            -H "Authorization: Bearer $TOKEN" \
+            -H "Content-Type: application/json" \
+            -d '{}' | tee recommend.json
+          python -c "
+          import json
+          data = json.load(open('recommend.json'))
+          print(f\"要確認 {data.get('pending')}件 / 据置 {data.get('no_change')}件 / 対象外 {data.get('skipped')}件\")
+          "
+
+      - name: 承認済みを反映
+        if: ${{ inputs.publish || vars.KANOYA_AUTO_PUBLISH == 'true' }}
+        run: |
+          curl -fsS --max-time 300 -X POST "$APP_URL/api/jobs/publish" \
+            -H "Authorization: Bearer $TOKEN" \
+            -H "Content-Type: application/json" \
+            -d '{}' | tee publish.json
+          cat publish.json
+
+      - name: 実行結果をサマリに残す
+        if: always()
+        run: |
+          {
+            echo "## 日次プライシング $(TZ=Asia/Tokyo date '+%Y-%m-%d %H:%M')"
+            echo ""
+            for f in collect.json recommend.json publish.json; do
+              [ -f "$f" ] || continue
+              echo "### $f"
+              echo '```json'
+              cat "$f"
+              echo ""
+              echo '```'
+            done
+            echo ""
+            echo "[ダッシュボードを開く](${APP_URL})"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: 実行ログを保存
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pricing-run-${{ github.run_number }}
+          path: "*.json"
+          if-no-files-found: ignore
+          retention-days: 30

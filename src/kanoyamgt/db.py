@@ -19,7 +19,7 @@ _SessionLocal: sessionmaker[Session] | None = None
 def get_engine():
     global _engine, _SessionLocal
     if _engine is None:
-        url = get_settings().database_url
+        url = get_settings().sqlalchemy_url
         if url.startswith("sqlite"):
             DATA_DIR.mkdir(parents=True, exist_ok=True)
             path = url.split("sqlite:///")[-1]
