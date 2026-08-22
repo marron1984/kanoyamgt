@@ -115,6 +115,44 @@ class Settings(BaseSettings):
             }
         return data
 
+    @property
+    def is_serverless(self) -> bool:
+        return bool(os.environ.get("VERCEL") or os.environ.get("AWS_LAMBDA_FUNCTION_NAME"))
+
+    @model_validator(mode="after")
+    def _apply_serverless_defaults(self) -> Settings:
+        """サーバレスで動いていると分かるなら、それに合った既定値にする。
+
+        設定する環境変数が増えるほど、入れ忘れ・空のまま保存といった事故が増える。
+        環境から分かることは自動で決めて、人が入れる項目を減らす。
+        明示的に指定されている場合は、そちらを尊重する。
+        """
+
+        if not self.is_serverless:
+            return self
+
+        if "auto_migrate" not in self.model_fields_set:
+            # コールドスタートのたびにテーブル確認を走らせない。
+            # テーブルは日次バッチ側の `kanoya init` が用意する。
+            self.auto_migrate = False
+
+        if "request_budget_seconds" not in self.model_fields_set:
+            # 関数の実行時間上限の手前で収集を切り上げる
+            self.request_budget_seconds = 45.0
+
+        if "enable_scheduler" not in self.model_fields_set:
+            # プロセスが常駐しないのでアプリ内 cron は使えない
+            self.enable_scheduler = False
+
+        if not self.public_base_url:
+            # Vercel はデプロイのURLを環境変数で渡してくる。
+            # これが分かると Cookie に Secure を付けられる。
+            host = os.environ.get("VERCEL_PROJECT_PRODUCTION_URL") or os.environ.get("VERCEL_URL")
+            if host:
+                self.public_base_url = f"https://{host}"
+
+        return self
+
     @model_validator(mode="after")
     def _adopt_managed_database_url(self) -> Settings:
         """ホスティングが用意した接続文字列を拾う。

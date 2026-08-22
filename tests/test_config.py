@@ -136,3 +136,69 @@ def test_a_blank_database_url_still_lets_the_hosting_value_win(monkeypatch):
     monkeypatch.setenv("POSTGRES_URL", "postgres://u:p@ep-x.neon.tech/kanoya")
     config.get_settings.cache_clear()
     assert get_url() == "postgresql+psycopg://u:p@ep-x.neon.tech/kanoya"
+
+
+class TestServerlessDefaults:
+    """サーバレスだと分かるなら、そこに合った既定値を自動で使う。
+
+    人が入れる環境変数が増えるほど事故が増えるので、
+    環境から分かることは自動で決める。
+    """
+
+    @pytest.fixture(autouse=True)
+    def _on_vercel(self, monkeypatch):
+        monkeypatch.setenv("VERCEL", "1")
+        monkeypatch.setenv("VERCEL_PROJECT_PRODUCTION_URL", "kanoyamgt.vercel.app")
+        config.get_settings.cache_clear()
+        yield
+        config.get_settings.cache_clear()
+
+    def test_migrations_are_left_to_the_batch(self):
+        """コールドスタートのたびにテーブル確認を走らせない。"""
+
+        assert config.get_settings().auto_migrate is False
+
+    def test_collection_gets_a_time_budget(self):
+        """関数の実行時間上限の手前で切り上げる。"""
+
+        assert config.get_settings().request_budget_seconds == 45.0
+
+    def test_the_in_app_scheduler_stays_off(self):
+        assert config.get_settings().enable_scheduler is False
+
+    def test_the_public_url_is_taken_from_the_platform(self):
+        """Cookie に Secure を付けるために URL が要る。手で入れさせない。"""
+
+        assert config.get_settings().public_base_url == "https://kanoyamgt.vercel.app"
+
+    def test_explicit_settings_still_win(self, monkeypatch):
+        monkeypatch.setenv("KANOYA_AUTO_MIGRATE", "true")
+        monkeypatch.setenv("KANOYA_REQUEST_BUDGET_SECONDS", "10")
+        monkeypatch.setenv("KANOYA_PUBLIC_BASE_URL", "https://example.test")
+        config.get_settings.cache_clear()
+
+        settings = config.get_settings()
+        assert settings.auto_migrate is True
+        assert settings.request_budget_seconds == 10.0
+        assert settings.public_base_url == "https://example.test"
+
+    def test_only_the_password_is_actually_required(self, monkeypatch):
+        """Vercel 側で人が入れる必要があるのはパスワードだけ。"""
+
+        monkeypatch.setenv("KANOYA_ACCESS_PASSWORD", "secret")
+        config.get_settings.cache_clear()
+
+        settings = config.get_settings()
+        assert settings.access_password == "secret"
+        assert settings.session_secret  # パスワードから導出される
+        assert settings.timezone == "Asia/Tokyo"
+        assert settings.connector == "csv"
+        assert settings.horizon_days == 120
+
+
+def test_local_runs_are_unaffected(monkeypatch):
+    monkeypatch.delenv("VERCEL", raising=False)
+    config.get_settings.cache_clear()
+    settings = config.get_settings()
+    assert settings.auto_migrate is True
+    assert settings.request_budget_seconds == 0.0

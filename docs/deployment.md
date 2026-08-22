@@ -66,26 +66,32 @@ Vercel が `POSTGRES_URL` を自動で環境変数に入れてくれます。
 
 1. **Add New… → Project** → このリポジトリをインポート
 2. Framework Preset は **Other** のまま（`vercel.json` が設定を持っています）
-3. **Environment Variables** に次を入れる
+3. **Environment Variables** に **1つだけ** 入れる
 
-| キー | 値 | 意味 |
-| --- | --- | --- |
-| `KANOYA_ACCESS_PASSWORD` | 好きな長めの文字列 | ダッシュボードのログインパスワード |
-| `KANOYA_SECRET_KEY` | ランダムな文字列 | セッションCookieの署名鍵 |
-| `KANOYA_AUTO_MIGRATE` | `false` | テーブル作成は日次バッチ側に任せる |
-| `KANOYA_REQUEST_BUDGET_SECONDS` | `45` | 関数の実行時間上限の手前で収集を打ち切る |
-| `KANOYA_TIMEZONE` | `Asia/Tokyo` | |
-| `KANOYA_CONNECTOR` | `csv` | |
-| `KANOYA_AUTO_PUBLISH` | `false` | |
-| `KANOYA_PUBLIC_BASE_URL` | デプロイ後に払い出されたURL | Cookie に `Secure` を付ける |
+| キー | 値 |
+| --- | --- |
+| `KANOYA_ACCESS_PASSWORD` | ダッシュボードのログインパスワード（長めの文字列） |
 
-`KANOYA_PUBLIC_BASE_URL` だけは URL が決まってからでないと入れられないので、
-一度デプロイしてから追加して再デプロイしてください。
+これ以外は入れなくて構いません。Vercel 上で動いていることをアプリが自分で判断し、
+テーブル作成の抑止・収集の時間制限・Cookie の Secure 属性・公開URL は自動で決まります。
 
 > **値を空のまま保存しないでください。** キーだけ作って値を空にすると、
-> 数値・真偽値の項目（`KANOYA_HORIZON_DAYS` など）が解釈できません。
-> 使わない設定は、空にするのではなく **キーごと削除**してください。
-> （空文字は「未設定」として扱うようにしてありますが、消しておくほうが確実です）
+> 数値・真偽値の項目が解釈できません。使わない設定は **キーごと削除**してください。
+> （空文字は「未設定」として扱いますが、消しておくほうが確実です）
+
+<details>
+<summary>既定値を変えたいとき（任意）</summary>
+
+| キー | 既定 | 意味 |
+| --- | --- | --- |
+| `KANOYA_SECRET_KEY` | パスワードから導出 | セッションCookieの署名鍵。明示するとパスワード変更でログアウトされない |
+| `KANOYA_API_TOKEN` | なし | API を機械から叩くときのトークン |
+| `KANOYA_HORIZON_DAYS` | `120` | 何日先まで調査するか |
+| `KANOYA_COLLECTORS` | `sample` | `rakuten,manual` にすると本物の競合価格を取る |
+| `KANOYA_RAKUTEN_APPLICATION_ID` | なし | 楽天ウェブサービスのアプリID |
+| `KANOYA_AUTO_PUBLISH` | `false` | `true` で変動の小さい提案を自動反映 |
+
+</details>
 
 4. **Deploy**
 
