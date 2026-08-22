@@ -52,6 +52,18 @@ Vercel が `POSTGRES_URL` を自動で環境変数に入れてくれます。
 
 ### 2. Vercel にデプロイする
 
+> **ブランチについて**
+> Vercel は「Production Branch」に指定されたブランチだけを本番URLへ配信します。
+> 既定は `main` です。開発ブランチにいくら push しても、Production Branch が
+> `main` のままだと本番は更新されません（Preview デプロイは作られますが、
+> 別のURLになります）。
+>
+> このリポジトリでは `main` を本番用として維持します。
+> 開発ブランチで作業したあと、`main` にも同じ内容を push してください。
+> Vercel 側の Production Branch を開発ブランチに変更しても構いません
+> （Settings → Git → Production Branch）。
+
+
 1. **Add New… → Project** → このリポジトリをインポート
 2. Framework Preset は **Other** のまま（`vercel.json` が設定を持っています）
 3. **Environment Variables** に次を入れる
