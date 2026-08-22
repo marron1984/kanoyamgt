@@ -1,8 +1,12 @@
 """FastAPI アプリ本体。
 
 ホスティング上で単体で立ち上がることを前提にしている。
-起動時に DB を用意し、競合マスタを YAML から同期するので、
-デプロイ直後に人がコンソールから初期化コマンドを打つ必要はない。
+
+ここで一番気をつけているのは、**設定が足りないときに黙って落ちない**ことだ。
+サーバレスでは例外がそのまま関数のクラッシュになり、
+利用者側には「FUNCTION_INVOCATION_FAILED」としか出ない。
+それでは何を直せばいいのか分からないので、起動時の失敗は握って
+「何が足りないか」を書いた画面を返す。
 """
 
 from __future__ import annotations
@@ -18,9 +22,10 @@ from fastapi import Depends, FastAPI, Form, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
+from sqlalchemy.exc import SQLAlchemyError
 from starlette.middleware.sessions import SessionMiddleware
 
-from ..config import get_property, get_settings, reload_configs
+from ..config import CONFIG_DIR, get_property, get_settings, reload_configs
 from ..db import init_db, session_scope
 from ..services.ingest import sync_competitors
 from .routes.prices import router as prices_router
@@ -38,27 +43,97 @@ logger = logging.getLogger(__name__)
 WEB_DIR = Path(__file__).resolve().parent.parent / "web"
 templates = Jinja2Templates(directory=str(WEB_DIR / "templates"))
 
+#: 起動時に見つかった致命的な設定の不足。空なら正常。
+_STARTUP_ERROR: dict[str, str] = {}
+
+
+def startup_error() -> dict[str, str]:
+    return dict(_STARTUP_ERROR)
+
+
+def _check_database() -> dict[str, str] | None:
+    """使えるデータベースが指定されているか。
+
+    サーバレスにはディスクが無い。既定の SQLite のまま公開すると、
+    書き込めない場所を開こうとして意味の分からない例外で落ちる。
+    それより先に、設定が足りないことを名指しで伝える。
+    """
+
+    import os
+
+    from ..config import DEFAULT_SQLITE_URL
+
+    settings = get_settings()
+    serverless = bool(os.environ.get("VERCEL") or os.environ.get("AWS_LAMBDA_FUNCTION_NAME"))
+    if serverless and settings.database_url == DEFAULT_SQLITE_URL:
+        return {
+            "title": "データベースが設定されていません",
+            "detail": (
+                "サーバレス環境にはディスクが無いため、既定の SQLite は使えません。"
+                "PostgreSQL（Neon など）を用意して接続してください。"
+            ),
+            "action": (
+                "Vercel の Storage から Neon を作成してこのプロジェクトに接続するか、"
+                "環境変数 KANOYA_DATABASE_URL に接続文字列を設定して再デプロイしてください。"
+            ),
+        }
+    return None
+
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     settings = get_settings()
+    _STARTUP_ERROR.clear()
 
-    # デプロイ直後でも動くよう、テーブル作成と競合マスタの同期はここで済ませる
-    init_db()
-    with session_scope() as session:
-        count = sync_competitors(session)
-    logger.info("起動しました: %s / 競合 %d件", get_property().name, count)
+    if not CONFIG_DIR.is_dir():
+        _STARTUP_ERROR.update(
+            {
+                "title": "設定ファイルが見つかりません",
+                "detail": f"{CONFIG_DIR} がデプロイに含まれていません。",
+                "action": "vercel.json の includeFiles を確認して再デプロイしてください。",
+            }
+        )
+
+    db_problem = _check_database()
+    if db_problem and not _STARTUP_ERROR:
+        _STARTUP_ERROR.update(db_problem)
+
+    # テーブル作成と競合マスタの同期。
+    # サーバレスではコールドスタートのたびに走らせる意味が無いので、
+    # KANOYA_AUTO_MIGRATE=false のときは日次バッチ（kanoya init）に任せる。
+    if not _STARTUP_ERROR and settings.auto_migrate:
+        try:
+            init_db()
+            with session_scope() as session:
+                count = sync_competitors(session)
+            logger.info("起動しました: %s / 競合 %d件", get_property().name, count)
+        except SQLAlchemyError as exc:
+            logger.exception("データベースを準備できませんでした")
+            _STARTUP_ERROR.update(
+                {
+                    "title": "データベースに接続できません",
+                    "detail": str(exc.__cause__ or exc)[:400],
+                    "action": (
+                        "接続文字列（KANOYA_DATABASE_URL / POSTGRES_URL）を確認してください。"
+                        "Neon の場合は末尾に ?sslmode=require が必要です。"
+                    ),
+                }
+            )
+    elif not _STARTUP_ERROR:
+        logger.info(
+            "KANOYA_AUTO_MIGRATE=false のため、起動時のテーブル作成は行いません（%s）",
+            get_property().name,
+        )
 
     if not settings.access_password:
         logger.warning(
-            "KANOYA_ACCESS_PASSWORD が未設定です。"
-            "ローカル以外からのアクセスは全て拒否されます。"
+            "KANOYA_ACCESS_PASSWORD が未設定です。ローカル以外からのアクセスは全て拒否されます。"
         )
 
     scheduler = None
-    if settings.enable_scheduler:
+    if settings.enable_scheduler and not _STARTUP_ERROR:
         # プロセスが常駐するホスティングでのみ有効。
-        # 無料枠のようにアイドルで停止する環境では GitHub Actions 側の cron を使う。
+        # サーバレスのようにプロセスが残らない環境では GitHub Actions 側の cron を使う。
         from apscheduler.schedulers.background import BackgroundScheduler
 
         from ..jobs.scheduler import configure
@@ -95,7 +170,55 @@ app.add_middleware(
 )
 
 app.include_router(prices_router, dependencies=[Depends(require_operator)])
-app.mount("/static", StaticFiles(directory=str(WEB_DIR / "static")), name="static")
+
+_STATIC_DIR = WEB_DIR / "static"
+if _STATIC_DIR.is_dir():
+    app.mount("/static", StaticFiles(directory=str(_STATIC_DIR)), name="static")
+else:  # pragma: no cover - デプロイの取りこぼしを黙って通さない
+    logger.error("静的ファイルが見つかりません: %s", _STATIC_DIR)
+
+
+# ---- 設定不足のときの案内 ---------------------------------------------
+def _setup_response(request: Request, problem: dict[str, str], status: int = 503) -> object:
+    if request.url.path.startswith("/api/"):
+        return JSONResponse(
+            {"detail": problem["title"], "action": problem.get("action", "")}, status_code=status
+        )
+    return templates.TemplateResponse(
+        request, "setup.html", {"problem": problem}, status_code=status
+    )
+
+
+@app.middleware("http")
+async def _guard_setup(request: Request, call_next: object) -> object:
+    """設定が足りていないときは、案内画面を返す。
+
+    そのまま通すと、テーブルが無い / 接続できないという例外が
+    そこら中から出て、利用者には 500 としか見えなくなる。
+    """
+
+    path = request.url.path
+    # 静的ファイルは案内画面を読ませるために通す。
+    # ヘルスチェックは自前で「異常」を名乗るので、こちらでは触らない。
+    if _STARTUP_ERROR and path != "/api/health" and not path.startswith("/static/"):
+        return _setup_response(request, _STARTUP_ERROR)
+
+    try:
+        return await call_next(request)  # type: ignore[operator]
+    except SQLAlchemyError as exc:
+        # よくあるのは「テーブルがまだ無い」。初回セットアップの取りこぼしなので名指しで伝える。
+        logger.exception("データベース操作に失敗しました")
+        return _setup_response(
+            request,
+            {
+                "title": "データベースの準備ができていません",
+                "detail": str(exc.__cause__ or exc)[:400],
+                "action": (
+                    "GitHub の Actions タブから「日次プライシング」を1回手動実行してください。"
+                    "その中の `kanoya init` がテーブルを作ります。"
+                ),
+            },
+        )
 
 
 @app.exception_handler(NotAuthenticated)
@@ -109,10 +232,14 @@ async def _not_authenticated(request: Request, _exc: NotAuthenticated) -> object
 
 # ---- 公開ルート -------------------------------------------------------
 @app.get("/api/health")
-def health() -> dict:
+def health() -> JSONResponse:
     """死活監視用。ホスティングのヘルスチェックが叩くので認証は掛けない。"""
 
-    return {"status": "ok"}
+    if _STARTUP_ERROR:
+        return JSONResponse(
+            {"status": "error", "detail": _STARTUP_ERROR["title"]}, status_code=503
+        )
+    return JSONResponse({"status": "ok"})
 
 
 @app.get("/login", response_class=HTMLResponse)
@@ -143,9 +270,7 @@ def login_submit(
     if attempt_login(request, password):
         return RedirectResponse(next or "/", status_code=303)
 
-    return RedirectResponse(
-        f"/login?next={next}&error=パスワードが違います", status_code=303
-    )
+    return RedirectResponse(f"/login?next={next}&error=パスワードが違います", status_code=303)
 
 
 @app.get("/logout")

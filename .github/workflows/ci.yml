@@ -111,5 +111,32 @@ jobs:
           print("Vercel エントリポイント OK")
           PY
 
+      - name: 設定不足のときに理由が表示されるか
+        # サーバレスで一番起きやすい事故は「DBを繋がずにデプロイ」。
+        # そこで関数がクラッシュすると FUNCTION_INVOCATION_FAILED としか出ず、
+        # 何を直せばいいのか分からなくなる。案内画面が出ることを毎回確かめる。
+        env:
+          VERCEL: "1"
+          KANOYA_ACCESS_PASSWORD: ci-password
+          KANOYA_SECRET_KEY: ci-secret
+        run: |
+          python - <<'PY'
+          import sys
+          sys.path.insert(0, "api")
+          from starlette.testclient import TestClient
+          import index
+
+          with TestClient(index.app) as client:
+              page = client.get("/")
+              assert page.status_code == 503, page.status_code
+              assert "データベースが設定されていません" in page.text
+              health = client.get("/api/health")
+              assert health.status_code == 503
+              assert health.json()["status"] == "error"
+              # 案内画面を読ませるため、静的ファイルは通ること
+              assert client.get("/static/app.css").status_code == 200
+          print("設定不足の案内 OK")
+          PY
+
       - name: vercel.json の妥当性
         run: python -c "import json;json.load(open('vercel.json'));print('vercel.json OK')"

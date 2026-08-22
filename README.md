@@ -113,7 +113,7 @@ kanoya serve         # http://127.0.0.1:8000 でダッシュボード
 ## 構成
 
 ```
-api/index.py      Vercel サーバレス関数のエントリポイント
+api/index.py      Vercel サーバレス関数のエントリポイント（起動失敗時は原因を表示）
 vercel.json       Vercel の設定（rewrites・実行時間・セキュリティヘッダ）
 requirements.txt  Vercel 用の依存リスト（CI で pyproject との整合を検証）
 .github/workflows/ CI と日次バッチ（GitHub Actions）
@@ -126,7 +126,7 @@ src/kanoyamgt/
   connectors/     サイトコントローラー連携（CSV / dryrun / HTTP骨格）
   api/ web/       FastAPI とダッシュボード
   jobs/           日次バッチ
-tests/            93件。価格ロジックと認証は全部ここで固定している
+tests/            114件。価格ロジック・認証・起動失敗時の挙動を固定している
 docs/             設計・運用・デプロイ・連携ロードマップ
 ```
 
@@ -167,4 +167,4 @@ push すると GitHub Actions が3つ回ります。
 | --- | --- |
 | `test` | ruff・pytest・CLI の一連の流れ（収集→推奨→承認→反映） |
 | `docker` | イメージのビルド、起動確認、未認証アクセスが401で弾かれること |
-| `vercel` | `requirements.txt` だけの環境で `api/index.py` が起動するか（依存の二重管理が壊れていないか） |
+| `vercel` | `requirements.txt` だけの環境で `api/index.py` が起動するか（依存の二重管理が壊れていないか）／設定不足のときに案内画面が出るか |

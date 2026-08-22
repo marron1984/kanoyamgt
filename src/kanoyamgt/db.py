@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import os
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -13,6 +14,8 @@ from sqlalchemy.orm import Session, sessionmaker
 from .config import DATA_DIR, get_settings
 from .models import Base
 
+logger = logging.getLogger(__name__)
+
 _engine = None
 _SessionLocal: sessionmaker[Session] | None = None
 
@@ -22,10 +25,18 @@ def get_engine():
     if _engine is None:
         url = get_settings().sqlalchemy_url
         if url.startswith("sqlite"):
-            DATA_DIR.mkdir(parents=True, exist_ok=True)
+            # 置き場所を用意する。読み取り専用のファイルシステム（サーバレス）では
+            # 失敗するが、ここで落とすと理由の分からないクラッシュになる。
+            # 実際に開けないことは接続時に SQLAlchemy 側のエラーとして出るので、
+            # そちらに任せて先へ進める。
             path = url.split("sqlite:///")[-1]
-            if path and path != ":memory:":
-                Path(path).parent.mkdir(parents=True, exist_ok=True)
+            for directory in (DATA_DIR, Path(path).parent if path and path != ":memory:" else None):
+                if directory is None:
+                    continue
+                try:
+                    directory.mkdir(parents=True, exist_ok=True)
+                except OSError as exc:
+                    logger.warning("%s を作成できませんでした: %s", directory, exc)
             _engine = create_engine(url, future=True, connect_args={"check_same_thread": False})
         else:
             # サーバレスでは実行環境が使い回されたり捨てられたりするので、
