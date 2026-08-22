@@ -10,7 +10,6 @@ import sys
 from pathlib import Path
 
 import pytest
-from fastapi.testclient import TestClient
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
@@ -31,6 +30,41 @@ def test_it_exposes_the_real_app_when_everything_is_fine(entrypoint):
     assert entrypoint._STARTUP_TRACEBACK == ""
 
 
+def test_the_running_app_is_recognised_as_an_asgi_app(entrypoint):
+    """Vercel は app.__call__ がコルーチン関数かで ASGI/WSGI を判定する。
+
+    素の async 関数だと __call__ が method-wrapper になり WSGI と誤判定される。
+    一度これを踏んでいるので固定しておく。
+    """
+
+    import inspect
+
+    assert inspect.iscoroutinefunction(entrypoint.app.__call__)
+
+
+def test_no_handler_is_exposed_while_the_app_loads(entrypoint):
+    """Vercel は handler があれば ASGI より優先して使う。
+
+    正常時に handler が生えていると、本物のアプリではなく
+    診断画面のほうが配信されてしまう。
+    """
+
+    assert entrypoint.app is not None
+    assert not hasattr(entrypoint, "handler")
+
+
+def test_the_failure_path_uses_the_most_reliable_vercel_form(entrypoint):
+    """起動に失敗したときは BaseHTTPRequestHandler 形式で返す。
+
+    ASGI/WSGI の判定そのものが疑わしい状況なので、判定を通らない経路を使う。
+    """
+
+    from http.server import BaseHTTPRequestHandler
+
+    assert issubclass(entrypoint._DiagnosticHandler, BaseHTTPRequestHandler)
+    assert hasattr(entrypoint._DiagnosticHandler, "do_GET")
+
+
 def test_the_bundle_report_checks_what_actually_shipped(entrypoint):
     report = dict(entrypoint._bundle_report())
     assert report["src/kanoyamgt"] == "OK"
@@ -49,21 +83,14 @@ def test_the_report_never_prints_secret_values(entrypoint, monkeypatch):
     assert "設定済み" in rendered
 
 
-def test_the_fallback_serves_a_readable_page(entrypoint, monkeypatch):
+def test_the_failure_page_shows_the_reason(entrypoint, monkeypatch):
     monkeypatch.setattr(entrypoint, "_STARTUP_TRACEBACK", "ImportError: no module named kanoyamgt")
-
-    with TestClient(entrypoint._fallback_app) as client:
-        page = client.get("/")
-        assert page.status_code == 500
-        assert "アプリを起動できませんでした" in page.text
-        assert "no module named kanoyamgt" in page.text
-
-        health = client.get("/api/health")
-        assert health.status_code == 500
-        assert health.json()["status"] == "error"
+    rendered = entrypoint._failure_html()
+    assert "アプリを起動できませんでした" in rendered
+    assert "no module named kanoyamgt" in rendered
 
 
-def test_the_fallback_names_the_likely_cause(entrypoint, monkeypatch):
+def test_the_failure_page_names_the_likely_cause(entrypoint, monkeypatch):
     """デプロイに src/ が入っていないケースを名指しできること。"""
 
     original = entrypoint._bundle_report
@@ -75,23 +102,9 @@ def test_the_fallback_names_the_likely_cause(entrypoint, monkeypatch):
     assert "includeFiles" in entrypoint._hint()
 
 
-def test_the_fallback_flags_an_old_python(entrypoint, monkeypatch):
+def test_the_failure_page_flags_an_old_python(entrypoint, monkeypatch):
     monkeypatch.setattr(entrypoint.sys, "version_info", (3, 9, 0))
-    assert "Python" in entrypoint._hint()
     assert "3.12" in entrypoint._hint()
-
-
-def test_the_fallback_is_recognised_as_an_asgi_app(entrypoint):
-    """Vercel は app.__call__ がコルーチン関数かで ASGI/WSGI を判定する。
-
-    素の async 関数だと __call__ が method-wrapper になり WSGI と誤判定され、
-    診断画面を出す前に関数ごとクラッシュする。ここを踏んで一度ハマったので固定する。
-    """
-
-    import inspect
-
-    assert inspect.iscoroutinefunction(entrypoint._fallback_app.__call__)
-    assert inspect.iscoroutinefunction(entrypoint.app.__call__)
 
 
 def test_the_traceback_is_escaped(entrypoint, monkeypatch):

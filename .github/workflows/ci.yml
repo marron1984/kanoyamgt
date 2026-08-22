@@ -111,6 +111,29 @@ jobs:
           print("Vercel エントリポイント OK")
           PY
 
+      - name: バンドルに src/ が無くても起動するか
+        # requirements.txt がリポジトリ自身をインストールするので、
+        # デプロイのバンドルに src/ が含まれなくても import できるはず。
+        # ここが崩れると Vercel 側の取りこぼしで即クラッシュに戻る。
+        env:
+          KANOYA_ACCESS_PASSWORD: ci-password
+          KANOYA_SECRET_KEY: ci-secret
+          KANOYA_DATABASE_URL: sqlite:////tmp/ci-nosrc.db
+        run: |
+          mkdir -p /tmp/nosrc && cp -r api config /tmp/nosrc/
+          cd /tmp/nosrc
+          python - <<'PY'
+          import sys
+          sys.path.insert(0, "api")
+          from starlette.testclient import TestClient
+          import index
+
+          assert not hasattr(index, "handler"), "正常時に handler が生えている"
+          with TestClient(index.app) as client:
+              assert client.get("/api/health").json() == {"status": "ok"}
+          print("src/ 無しでも起動 OK")
+          PY
+
       - name: 設定不足のときに理由が表示されるか
         # サーバレスで一番起きやすい事故は「DBを繋がずにデプロイ」。
         # そこで関数がクラッシュすると FUNCTION_INVOCATION_FAILED としか出ず、

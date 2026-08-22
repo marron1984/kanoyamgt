@@ -127,7 +127,7 @@ src/kanoyamgt/
   connectors/     サイトコントローラー連携（CSV / dryrun / HTTP骨格）
   api/ web/       FastAPI とダッシュボード
   jobs/           日次バッチ
-tests/            122件。価格ロジック・認証・起動失敗時の挙動を固定している
+tests/            124件。価格ロジック・認証・起動失敗時の挙動を固定している
 docs/             設計・運用・デプロイ・連携ロードマップ
 ```
 

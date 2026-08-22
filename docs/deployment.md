@@ -126,13 +126,19 @@ https://webservice.rakuten.co.jp/ で「アプリID発行」。無料です。
 そのままスクリーンショットを送ってもらって構いません。
 
 それでも「This Serverless Function has crashed.」のままなら、
-**`/api/debug`** を開いてください。標準ライブラリだけで書かれた別の関数で、
-依存のインストールが失敗していても、Vercel の ASGI 判定を通らなくても応答します。
-返ってくる JSON に、デプロイの中身と import の失敗理由がそのまま入っています。
+**`/api/debug`** を開いてください。
 
 ```
 https://<あなたのURL>/api/debug
 ```
+
+標準ライブラリだけで書かれた別の関数で、依存のインストールが失敗していても、
+Vercel の ASGI 判定を通らなくても応答します。返ってくる内容で切り分けられます。
+
+| `/api/debug` の応答 | 意味 |
+| --- | --- |
+| JSON が返る | 最新のコードが動いている。JSON の `app_import.traceback` に失敗理由がそのまま入っている |
+| **404 が返る** | **配信されているのが古いデプロイ**。Vercel の Settings → Git で Production Branch がこのリポジトリのブランチになっているか確認する |
 
 この診断も環境変数の値は出しません（トレースに混ざっていた場合も伏せ字にします）。
 原因が分かって不要になったら `api/debug.py` を消して構いません。
@@ -229,6 +235,7 @@ Railway / Fly.io / さくらのVPS などでも同じものが動きます（月
 | 「データベースの準備ができていません」 | テーブル未作成。GitHub Actions の「日次プライシング」を1回手動実行する |
 | 「アプリを起動できませんでした」 | 画面に出ている一覧を確認する。`src/kanoyamgt` が「見つからない」なら `vercel.json` の `includeFiles`、Python が 3.9 ならプロジェクト設定の Python バージョン |
 | 診断画面すら出ない | `/api/debug` を開く。標準ライブラリだけの別関数なので、依存やASGI判定が壊れていても応答する |
+| `/api/debug` が 404 | 配信されているのが古いデプロイ。Settings → Git の Production Branch を確認する |
 | ログイン画面に「パスワードが設定されていません」 | `KANOYA_ACCESS_PASSWORD` が空。環境変数を入れて再デプロイ |
 | 収集件数が 0 | `KANOYA_COLLECTORS` が `sample` のまま、または `competitors.yaml` の楽天番号が空 |
 | 「競合レート収集」が途中で止まる | 仕様です（関数の時間上限）。`truncated: true` が返ります。全期間は毎朝のバッチが回します |

@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ログイン｜{{ property.name }}</title>
+<link rel="stylesheet" href="/static/app.css">
+</head>
+<body class="login-page">
+  <form class="login-card" method="post" action="/login">
+    <h1>{{ property.name }}</h1>
+    <p class="muted">ダイレクトプライシング・ダッシュボード</p>
+
+    {% if error %}<p class="login-error">{{ error }}</p>{% endif %}
+
+    {% if password_configured %}
+      <input type="hidden" name="next" value="{{ next }}">
+      <label for="password">パスワード</label>
+      <input id="password" name="password" type="password" autocomplete="current-password" autofocus required>
+      <button type="submit" class="primary">ログイン</button>
+    {% else %}
+      <p class="login-error">
+        アクセスパスワードが設定されていません。<br>
+        ホスティングの環境変数に <code>KANOYA_ACCESS_PASSWORD</code> を設定してください。
+      </p>
+    {% endif %}
+  </form>
+</body>
+</html>

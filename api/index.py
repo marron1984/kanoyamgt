@@ -16,6 +16,7 @@ Vercel の Python ランタイムは、このファイルが公開する ASGI �
 import os
 import sys
 import traceback
+from http.server import BaseHTTPRequestHandler
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SRC = os.path.join(REPO_ROOT, "src")
@@ -131,54 +132,39 @@ def _escape(text):
     )
 
 
-class _FallbackApp:
-    """起動に失敗したときだけ使う、原因を表示するだけの ASGI アプリ。
+class _DiagnosticHandler(BaseHTTPRequestHandler):
+    """起動に失敗したときだけ使う、原因を表示するだけのハンドラ。
 
-    **素の async 関数ではなくクラスにしてある**のが肝。
-    Vercel の Python ランタイムは `app.__call__` がコルーチン関数かどうかで
-    ASGI か WSGI かを判定する。モジュール直下の `async def` は
-    `app.__call__` が method-wrapper になるため WSGI と誤判定され、
-    せっかくの診断画面を出す前に関数ごとクラッシュする。
+    ASGI ではなく `BaseHTTPRequestHandler` にしてある。
+    Vercel の Python ランタイムはモジュール内に `handler` があれば
+    それを最優先で使い、ASGI/WSGI の判定を通らない。
+    アプリが読み込めない状況では、その判定自体が疑わしいので、
+    診断だけは一番確実な経路で返す。
     """
 
-    async def __call__(self, scope, receive, send):
-        if scope["type"] == "lifespan":
-            message = await receive()
-            while True:
-                if message["type"] == "lifespan.startup":
-                    await send({"type": "lifespan.startup.complete"})
-                elif message["type"] == "lifespan.shutdown":
-                    await send({"type": "lifespan.shutdown.complete"})
-                    return
-                message = await receive()
-
-        if scope["type"] != "http":
-            return
-
-        path = scope.get("path", "/")
-        if path == "/api/health":
+    def do_GET(self):  # noqa: N802 - BaseHTTPRequestHandler の規約
+        if self.path.startswith("/api/health"):
             body = b'{"status":"error","detail":"application failed to start"}'
-            content_type = b"application/json"
+            content_type = "application/json"
         else:
             body = _failure_html().encode("utf-8")
-            content_type = b"text/html; charset=utf-8"
+            content_type = "text/html; charset=utf-8"
 
-        await send(
-            {
-                "type": "http.response.start",
-                "status": 500,
-                "headers": [
-                    (b"content-type", content_type),
-                    (b"cache-control", b"no-store"),
-                ],
-            }
-        )
-        await send({"type": "http.response.body", "body": body})
+        self.send_response(500)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_POST(self):  # noqa: N802
+        self.do_GET()
 
 
-_fallback_app = _FallbackApp()
-
+# アプリを読み込めたときは `app`（ASGI）だけを公開する。
+# 読み込めなかったときだけ `handler` を生やす。
+# Vercel は handler があればそちらを使うので、この出し分けで経路が切り替わる。
 if app is None:
-    app = _fallback_app
+    handler = _DiagnosticHandler
 
 __all__ = ["app"]
