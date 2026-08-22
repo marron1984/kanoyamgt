@@ -117,3 +117,47 @@ def test_skipping_auto_migrate_does_not_touch_the_database_on_boot(db, monkeypat
     with TestClient(module.app) as client:
         assert client.get("/api/health").status_code == 200
     assert called == []
+
+
+def test_a_broken_config_file_does_not_crash_the_function(db, monkeypatch):
+    """想定していない起動時の失敗も案内画面に変えること。
+
+    lifespan から例外が出るとアプリが起動できず、
+    サーバレスでは FUNCTION_INVOCATION_FAILED としか出なくなる。
+    """
+
+    monkeypatch.setenv("KANOYA_ACCESS_PASSWORD", "pw")
+    monkeypatch.setenv("KANOYA_SECRET_KEY", "k")
+    module = _fresh_app()
+
+    def boom():
+        raise ValueError("property.yaml が壊れています")
+
+    monkeypatch.setattr(module, "_prepare", boom)
+
+    with TestClient(module.app) as client:
+        page = client.get("/")
+        assert page.status_code == 503
+        assert "起動処理に失敗しました" in page.text
+        assert "property.yaml" in page.text
+        assert client.get("/api/health").status_code == 503
+
+
+def test_a_missing_database_driver_is_reported_not_raised(db, monkeypatch):
+    """psycopg が入っていないときの ModuleNotFoundError も拾うこと。
+
+    SQLAlchemy はドライバ不在を SQLAlchemyError ではなく
+    ModuleNotFoundError で投げるので、狭い except では取り逃がす。
+    """
+
+    monkeypatch.setenv("KANOYA_ACCESS_PASSWORD", "pw")
+    module = _fresh_app()
+
+    def no_driver():
+        raise ModuleNotFoundError("No module named 'psycopg'")
+
+    monkeypatch.setattr(module, "_prepare", no_driver)
+
+    with TestClient(module.app) as client:
+        body = client.get("/api/summary").json()
+        assert "起動処理に失敗しました" in body["detail"]

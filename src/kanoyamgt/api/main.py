@@ -80,10 +80,10 @@ def _check_database() -> dict[str, str] | None:
     return None
 
 
-@asynccontextmanager
-async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+def _prepare() -> object:
+    """起動時の準備。失敗しても例外は投げず、_STARTUP_ERROR に理由を残す。"""
+
     settings = get_settings()
-    _STARTUP_ERROR.clear()
 
     if not CONFIG_DIR.is_dir():
         _STARTUP_ERROR.update(
@@ -93,20 +93,21 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                 "action": "vercel.json の includeFiles を確認して再デプロイしてください。",
             }
         )
+        return None
 
     db_problem = _check_database()
-    if db_problem and not _STARTUP_ERROR:
+    if db_problem:
         _STARTUP_ERROR.update(db_problem)
+        return None
 
     # テーブル作成と競合マスタの同期。
     # サーバレスではコールドスタートのたびに走らせる意味が無いので、
     # KANOYA_AUTO_MIGRATE=false のときは日次バッチ（kanoya init）に任せる。
-    if not _STARTUP_ERROR and settings.auto_migrate:
+    if settings.auto_migrate:
         try:
             init_db()
             with session_scope() as session:
                 count = sync_competitors(session)
-            logger.info("起動しました: %s / 競合 %d件", get_property().name, count)
         except SQLAlchemyError as exc:
             logger.exception("データベースを準備できませんでした")
             _STARTUP_ERROR.update(
@@ -119,29 +120,59 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                     ),
                 }
             )
-    elif not _STARTUP_ERROR:
-        logger.info(
-            "KANOYA_AUTO_MIGRATE=false のため、起動時のテーブル作成は行いません（%s）",
-            get_property().name,
-        )
+            return None
+        logger.info("起動しました: %s / 競合 %d件", get_property().name, count)
+    else:
+        logger.info("KANOYA_AUTO_MIGRATE=false のため、起動時のテーブル作成は行いません")
 
     if not settings.access_password:
         logger.warning(
             "KANOYA_ACCESS_PASSWORD が未設定です。ローカル以外からのアクセスは全て拒否されます。"
         )
 
+    if not settings.enable_scheduler:
+        return None
+
+    # プロセスが常駐するホスティングでのみ有効。
+    # サーバレスのようにプロセスが残らない環境では GitHub Actions 側の cron を使う。
+    from apscheduler.schedulers.background import BackgroundScheduler
+
+    from ..jobs.scheduler import configure
+
+    scheduler = BackgroundScheduler(timezone=settings.timezone)
+    configure(scheduler)
+    scheduler.start()
+    logger.info("アプリ内スケジューラを開始しました")
+    return scheduler
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+    """起動処理。**ここから例外を出さない**。
+
+    サーバレスでは lifespan で例外が出るとアプリが起動できず、
+    利用者には FUNCTION_INVOCATION_FAILED としか出ない。
+    想定できていない失敗（設定ファイルの破損、DBドライバの欠落など）も
+    まとめて拾って、案内画面に変えられる形で残す。
+    """
+
+    _STARTUP_ERROR.clear()
     scheduler = None
-    if settings.enable_scheduler and not _STARTUP_ERROR:
-        # プロセスが常駐するホスティングでのみ有効。
-        # サーバレスのようにプロセスが残らない環境では GitHub Actions 側の cron を使う。
-        from apscheduler.schedulers.background import BackgroundScheduler
 
-        from ..jobs.scheduler import configure
-
-        scheduler = BackgroundScheduler(timezone=settings.timezone)
-        configure(scheduler)
-        scheduler.start()
-        logger.info("アプリ内スケジューラを開始しました")
+    try:
+        scheduler = _prepare()
+    except BaseException as exc:
+        logger.exception("起動処理に失敗しました")
+        _STARTUP_ERROR.update(
+            {
+                "title": "起動処理に失敗しました",
+                "detail": f"{type(exc).__name__}: {exc}"[:400],
+                "action": (
+                    "設定ファイルと環境変数を確認してください。"
+                    "詳しい情報は /api/debug で確認できます。"
+                ),
+            }
+        )
 
     yield
 

@@ -1,0 +1,9 @@
+kanoyamgt
+build-marker: 5
+generated: 2026-08-22T15:56:19Z
+
+このファイルは静的ファイルとして配信されます（サーバレス関数を通りません）。
+/version.txt を開いて build-marker が上の番号なら、最新のデプロイが配信されています。
+404 や古い番号なら、配信されているのは古いデプロイです。
+その場合は Vercel の Deployments 一覧で、最近のビルドが失敗していないか、
+Settings → Git の Production Branch がこのリポジトリのブランチかを確認してください。
