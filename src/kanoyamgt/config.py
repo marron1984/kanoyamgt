@@ -95,6 +95,26 @@ class Settings(BaseSettings):
     #: 日次バッチ側（`kanoya init`）で用意する。
     auto_migrate: bool = True
 
+    @model_validator(mode="before")
+    @classmethod
+    def _treat_blank_as_unset(cls, data: Any) -> Any:
+        """空文字の環境変数は「未設定」として扱う。
+
+        ホスティングの設定画面では、キーだけ作って値を空のまま保存できる。
+        その状態で渡ってくると `horizon_days=''` のようになり、
+        数値・真偽値の項目が解釈できずに起動そのものが失敗する。
+        （実際これで本番が落ちた。値が入っていないのだから、
+          エラーにするより既定値に落とすほうが素直）
+        """
+
+        if isinstance(data, dict):
+            return {
+                key: value
+                for key, value in data.items()
+                if not (isinstance(value, str) and not value.strip())
+            }
+        return data
+
     @model_validator(mode="after")
     def _adopt_managed_database_url(self) -> Settings:
         """ホスティングが用意した接続文字列を拾う。

@@ -82,6 +82,11 @@ Vercel が `POSTGRES_URL` を自動で環境変数に入れてくれます。
 `KANOYA_PUBLIC_BASE_URL` だけは URL が決まってからでないと入れられないので、
 一度デプロイしてから追加して再デプロイしてください。
 
+> **値を空のまま保存しないでください。** キーだけ作って値を空にすると、
+> 数値・真偽値の項目（`KANOYA_HORIZON_DAYS` など）が解釈できません。
+> 使わない設定は、空にするのではなく **キーごと削除**してください。
+> （空文字は「未設定」として扱うようにしてありますが、消しておくほうが確実です）
+
 4. **Deploy**
 
 > `vercel.json` で `maxDuration: 60` を指定しています。プランによって実際の上限が
@@ -278,6 +283,7 @@ Railway / Fly.io / さくらのVPS などでも同じものが動きます（月
 | `/api/debug` が 404 | 配信されているのが古いデプロイ。Settings → Git の Production Branch を確認する |
 | ログイン画面に「パスワードが設定されていません」 | `KANOYA_ACCESS_PASSWORD` が空。環境変数を入れて再デプロイ |
 | 収集件数が 0 | `KANOYA_COLLECTORS` が `sample` のまま、または `competitors.yaml` の楽天番号が空 |
+| `ValidationError ... for Settings` | 環境変数が空文字。使わないキーは削除する |
 | 「競合レート収集」が途中で止まる | 仕様です（関数の時間上限）。`truncated: true` が返ります。全期間は毎朝のバッチが回します |
 | 初回アクセスが遅い | サーバレスのコールドスタート。2回目以降は速くなります |
 | Actions が DB に繋がらない | `KANOYA_DATABASE_URL` の綴り。Neon は `?sslmode=require` が要ります |
