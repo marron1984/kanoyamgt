@@ -1,0 +1,144 @@
+# ------------------------------------------------------------------
+# ダイレクトプライシング（推奨価格算出）パラメータ
+#
+#   推奨価格 = base_rate
+#              × 曜日係数 × シーズン係数 × イベント係数
+#              × リードタイム係数 × ペース(残室)係数
+#              × マーケット係数 × 希少性係数
+#              → 下限/上限クリップ → 前日比変動制限 → 端数丸め
+#
+#   すべての係数は 1.0 が「基準どおり」。触るときは 1 項目ずつ。
+# ------------------------------------------------------------------
+
+# --- 1. 曜日係数（チェックイン日の曜日）----------------------------
+dow:
+  mon: 0.92
+  tue: 0.90
+  wed: 0.92
+  thu: 0.95
+  fri: 1.08
+  sat: 1.25
+  sun: 0.98
+# 祝前日は「土曜扱い」に寄せる（0=祝前日係数を使わない, 1=完全に土曜係数）
+holiday_eve_blend: 0.85
+# 祝日当日（翌日が平日）は日曜扱いに寄せる
+holiday_blend: 0.6
+
+# --- 2. シーズン係数（月内の期間指定。奈良の季節需要）--------------
+seasons:
+  - name: 閑散（真冬）
+    from: "01-06"
+    to: "02-10"
+    factor: 0.85
+  - name: 早春（お水取り）
+    from: "03-01"
+    to: "03-14"
+    factor: 1.05
+  - name: 桜
+    from: "03-25"
+    to: "04-15"
+    factor: 1.20
+  - name: 新緑
+    from: "04-16"
+    to: "05-31"
+    factor: 1.05
+  - name: 梅雨
+    from: "06-01"
+    to: "07-14"
+    factor: 0.88
+  - name: 夏
+    from: "07-15"
+    to: "08-31"
+    factor: 1.00
+  - name: 初秋
+    from: "09-01"
+    to: "10-20"
+    factor: 1.02
+  - name: 紅葉・正倉院展
+    from: "10-21"
+    to: "12-05"
+    factor: 1.28
+  - name: 師走
+    from: "12-06"
+    to: "12-26"
+    factor: 0.90
+
+# --- 3. リードタイム係数（宿泊日までの残日数）----------------------
+#   遠い先はやや強気、直前は在庫状況次第（ペース係数と組み合わせる）
+lead_time:
+  - { min_days: 181, max_days: 999, factor: 1.05 }
+  - { min_days: 91,  max_days: 180, factor: 1.02 }
+  - { min_days: 31,  max_days: 90,  factor: 1.00 }
+  - { min_days: 15,  max_days: 30,  factor: 1.00 }
+  - { min_days: 8,   max_days: 14,  factor: 0.99 }
+  - { min_days: 4,   max_days: 7,   factor: 0.98 }
+  - { min_days: 1,   max_days: 3,   factor: 0.96 }
+  - { min_days: 0,   max_days: 0,   factor: 0.92 }
+
+# --- 4. ペース係数（残日数 × 販売済み室数）------------------------
+#   「その残日数の時点で通常どれくらい埋まっているべきか」に対する
+#   実績のズレを価格に反映する。全5室しかないため階段は粗めに。
+#   expected_occupancy: その残日数時点での標準ブッキングカーブ
+pace:
+  curve:
+    - { days_out: 180, expected_occupancy: 0.10 }
+    - { days_out: 120, expected_occupancy: 0.18 }
+    - { days_out: 90,  expected_occupancy: 0.28 }
+    - { days_out: 60,  expected_occupancy: 0.42 }
+    - { days_out: 45,  expected_occupancy: 0.52 }
+    - { days_out: 30,  expected_occupancy: 0.62 }
+    - { days_out: 21,  expected_occupancy: 0.70 }
+    - { days_out: 14,  expected_occupancy: 0.78 }
+    - { days_out: 7,   expected_occupancy: 0.86 }
+    - { days_out: 3,   expected_occupancy: 0.92 }
+    - { days_out: 0,   expected_occupancy: 0.95 }
+  # 実績 - 標準 の差（ポイント）に対する係数テーブル
+  gap_factors:
+    - { min_gap: 0.30,  factor: 1.18 }   # 大幅に先行 → 強気
+    - { min_gap: 0.15,  factor: 1.10 }
+    - { min_gap: 0.05,  factor: 1.04 }
+    - { min_gap: -0.05, factor: 1.00 }   # 想定どおり
+    - { min_gap: -0.15, factor: 0.96 }
+    - { min_gap: -0.30, factor: 0.92 }
+    - { min_gap: -1.00, factor: 0.88 }   # 大幅に遅行 → 販促
+  # 直前（days_out <= この値）は遅行時の下げ幅を強める
+  last_minute_days: 5
+  last_minute_discount_boost: 0.04
+
+# --- 5. マーケット係数（競合価格）---------------------------------
+market:
+  # 競合の当日中央値 ÷ 競合の平常時中央値 = market_index
+  # 価格弾性: index の乖離をどれだけ自社価格に反映するか（0=無視, 1=そのまま追随）
+  elasticity: 0.5
+  min_factor: 0.90
+  max_factor: 1.20
+  # market index の算出に必要な最低サンプル数（下回ったら係数 1.0 = 使わない）
+  min_samples: 3
+  # 何日分の履歴から「平常時中央値」を作るか
+  baseline_window_days: 60
+  # 競合の空室率も需要の強さの代理指標として使う。
+  #   空室率が pivot より低い（＝周りが売れている）= 市場が締まっている → 強気
+  availability_pivot: 0.55
+  availability_weight: 0.30
+
+# --- 6. 希少性係数（残室数）---------------------------------------
+scarcity:
+  - { rooms_left: 1, factor: 1.12 }
+  - { rooms_left: 2, factor: 1.05 }
+  - { rooms_left: 3, factor: 1.00 }
+  - { rooms_left: 99, factor: 1.00 }
+
+# --- 7. ガードレール ----------------------------------------------
+guardrails:
+  # 1日で動かしてよい最大変動率（前回確定価格に対して）
+  max_daily_change_up: 0.15
+  max_daily_change_down: 0.10
+  # 端数処理（1000円単位に丸めて末尾を揃える）
+  rounding_unit: 1000
+  rounding_mode: nearest     # nearest | up | down
+  # 満室日は推奨計算をスキップ（クローズ扱い）
+  skip_when_sold_out: true
+  # 推奨と現行価格の差がこの率未満なら「変更不要」として提案しない
+  min_change_threshold: 0.02
+  # 自動反映を許す上限変動率（これを超える提案は必ず人が承認）
+  auto_publish_max_change: 0.05

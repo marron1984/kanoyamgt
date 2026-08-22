@@ -1,0 +1,24 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+# 環境変数・シークレット
+.env
+.env.local
+
+# データ（SQLite / 収集結果 / エクスポート）
+data/*.db
+data/*.sqlite3
+data/raw/
+exports/
+
+# OS / エディタ
+.DS_Store
+.idea/
+.vscode/

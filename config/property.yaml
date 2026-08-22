@@ -1,0 +1,63 @@
+# ------------------------------------------------------------------
+# 自社施設マスタ
+#   ※ 客室名・基準料金は運用実態に合わせて必ず上書きしてください。
+#     初期値は「全5室のスモールラグジュアリーオーベルジュ」という
+#     公開情報のみを根拠に置いた仮値です。
+# ------------------------------------------------------------------
+code: kanoya
+name: 奈良春日 鹿のや
+address: 奈良県奈良市春日野町
+timezone: Asia/Tokyo
+
+# 外部サイト上のID（レート収集・突き合わせに使用）
+external_ids:
+  rakuten_hotel_no: "198805"   # https://travel.rakuten.co.jp/HOTEL/198805/
+  ikyu_id: "00003493"          # https://www.ikyu.com/00003493/
+  jalan_yad_no: ""             # じゃらん yadNo（分かれば記入）
+
+# 価格の建て方
+#   per_room_per_night : 1室あたりの料金で建てる
+#   per_person         : 1名あたりの料金で建てる（2食付オーベルジュはこちらが多い）
+rate_basis: per_person
+default_occupancy: 2           # 基準人数（この人数での料金を BAR とする）
+meal_plan: 夕朝食付
+
+rooms:
+  - code: R101
+    name: 客室 A（庭側）
+    capacity: 2
+    # 基準料金(BAR base)。ここに各種係数を掛けて推奨価格を出す
+    base_rate: 55000
+    floor_rate: 42000          # これ以下には絶対に下げない（ブランド下限）
+    ceiling_rate: 110000       # これ以上には上げない（ブランド上限）
+  - code: R102
+    name: 客室 B（庭側）
+    capacity: 2
+    base_rate: 55000
+    floor_rate: 42000
+    ceiling_rate: 110000
+  - code: R201
+    name: 客室 C（森側）
+    capacity: 2
+    base_rate: 60000
+    floor_rate: 46000
+    ceiling_rate: 120000
+  - code: R202
+    name: 客室 D（森側）
+    capacity: 3
+    base_rate: 62000
+    floor_rate: 48000
+    ceiling_rate: 125000
+  - code: R203
+    name: 特別室（露天風呂付）
+    capacity: 3
+    base_rate: 78000
+    floor_rate: 60000
+    ceiling_rate: 160000
+
+# 直販（自社サイト）で常に OTA より不利にならないようにするための設定
+parity:
+  # OTA 掲載価格に対する直販の割引率（レートパリティに配慮しつつ特典で差別化）
+  direct_discount_rate: 0.00
+  # 直販限定特典（金額換算。ダッシュボードでの実質価格表示に使用）
+  direct_perk_value: 3000

@@ -1,0 +1,231 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{ property.name }}｜ダイレクトプライシング</title>
+<link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+
+<header class="site">
+  <h1>{{ property.name }}</h1>
+  <span class="sub">ダイレクトプライシング・ダッシュボード</span>
+  <span class="spacer"></span>
+  <span class="sub">反映先: {{ connector }}{% if auto_publish %}（自動反映 ON）{% else %}（承認制）{% endif %}</span>
+</header>
+
+<main>
+  <section class="cards" id="cards"></section>
+
+  <div class="toolbar">
+    <label>表示開始 <input type="date" id="from"></label>
+    <label>日数 <input type="number" id="days" value="30" min="7" max="180" style="width:70px"></label>
+    <button id="reload">再表示</button>
+    <span class="spacer"></span>
+    <button id="collect">競合レート収集</button>
+    <button id="recompute">推奨を再計算</button>
+    <label>一括承認の上限変動 <input type="number" id="maxchange" value="5" min="0" max="50" style="width:60px">%</label>
+    <button id="approve">まとめて承認</button>
+    <button id="publish" class="primary">承認済みを反映</button>
+    <button id="export">CSV</button>
+  </div>
+
+  <div class="wrap">
+    <table id="grid">
+      <thead>
+        <tr id="head"></tr>
+      </thead>
+      <tbody id="body"></tbody>
+    </table>
+  </div>
+</main>
+
+<aside class="drawer" id="drawer">
+  <div id="drawer-body"></div>
+</aside>
+
+<div class="toast" id="toast"></div>
+
+<script>
+const ROOMS = {{ rooms_json | safe }};
+const yen = n => (n === null || n === undefined || n === "") ? "—" : "¥" + Math.round(n).toLocaleString("ja-JP");
+const pct = n => (n === null || n === undefined) ? "" : (n >= 0 ? "+" : "") + (n * 100).toFixed(1) + "%";
+let CURRENT = null;
+
+function toast(msg) {
+  const el = document.getElementById("toast");
+  el.textContent = msg;
+  el.classList.add("show");
+  setTimeout(() => el.classList.remove("show"), 2600);
+}
+
+async function api(path, options) {
+  const res = await fetch(path, options);
+  if (!res.ok) {
+    const detail = await res.json().catch(() => ({ detail: res.statusText }));
+    throw new Error(detail.detail || "エラーが発生しました");
+  }
+  return res.json();
+}
+
+async function busy(button, label, fn) {
+  const original = button.textContent;
+  button.disabled = true;
+  button.textContent = label;
+  try { await fn(); }
+  catch (err) { toast("失敗: " + err.message); }
+  finally { button.disabled = false; button.textContent = original; }
+}
+
+function rangeParams() {
+  const from = document.getElementById("from").value;
+  const days = Number(document.getElementById("days").value || 30);
+  const start = from ? new Date(from + "T00:00:00") : new Date();
+  const end = new Date(start.getTime() + (days - 1) * 86400000);
+  const iso = d => d.toISOString().slice(0, 10);
+  return { from: iso(start), to: iso(end), days };
+}
+
+async function loadSummary() {
+  const s = await api("/api/summary?days=90");
+  const fmt = t => t ? new Date(t + "Z").toLocaleString("ja-JP", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" }) : "未実行";
+  document.getElementById("cards").innerHTML = `
+    <div class="card"><div class="label">未承認の提案</div><div class="value">${s.pending}</div><div class="note">全 ${s.total} 件中</div></div>
+    <div class="card"><div class="label">値上げ提案</div><div class="value" style="color:var(--up)">${s.increase}</div><div class="note">最大 ${pct(s.max_increase_pct)}</div></div>
+    <div class="card"><div class="label">値下げ提案</div><div class="value" style="color:var(--down)">${s.decrease}</div><div class="note">最大 ${pct(s.max_decrease_pct)}</div></div>
+    <div class="card"><div class="label">最終レート収集</div><div class="value" style="font-size:15px">${fmt(s.last_collect)}</div><div class="note">${s.total_rooms}室</div></div>
+    <div class="card"><div class="label">最終反映</div><div class="value" style="font-size:15px">${fmt(s.last_publish)}</div><div class="note">${s.connector}${s.auto_publish ? " / 自動" : " / 承認制"}</div></div>`;
+}
+
+function renderHead() {
+  document.getElementById("head").innerHTML =
+    `<th>宿泊日</th><th>行事</th><th style="text-align:right">稼働</th><th style="text-align:right">競合中央値</th><th style="text-align:right">市場指数</th>` +
+    ROOMS.map(r => `<th style="text-align:right">${r.name}</th>`).join("");
+}
+
+function cellFor(day, room) {
+  const reco = day.recommendations.find(x => x.room_code === room.code);
+  if (!reco) return `<td class="num muted">—</td>`;
+  const cls = (reco.delta_pct || 0) > 0 ? "up" : ((reco.delta_pct || 0) < 0 ? "down" : "");
+  return `<td class="num">
+      <button class="linkish" data-id="${reco.id}">
+        <span class="cell ${reco.status === "skipped" ? "skipped" : ""}">
+          <span class="pill ${reco.status}">${reco.status}</span>
+          <span class="delta ${cls}">${pct(reco.delta_pct)}</span>
+          <span class="price">${yen(reco.recommended_price)}</span>
+        </span>
+      </button>
+    </td>`;
+}
+
+async function loadCalendar() {
+  const { from, to } = rangeParams();
+  CURRENT = await api(`/api/calendar?from=${from}&to=${to}`);
+  renderHead();
+  document.getElementById("body").innerHTML = CURRENT.days.map(day => {
+    const dow = new Date(day.stay_date + "T00:00:00").getDay();   // 0=日 … 6=土
+    const cls = day.is_holiday ? "holiday" : ((dow === 5 || dow === 6) ? "weekend" : "");
+    const m = day.market;
+    return `<tr class="${cls}">
+      <td>${day.stay_date.slice(5).replace("-", "/")}（${day.weekday}）</td>
+      <td>${day.events.map(e => `<span class="tag">${e}</span>`).join("") || `<span class="muted">${day.season}</span>`}</td>
+      <td class="num">${day.units_sold}/${day.units_total}</td>
+      <td class="num">${m ? yen(m.median_price) : "—"}</td>
+      <td class="num">${m && m.market_index ? m.market_index.toFixed(2) : "—"}</td>
+      ${ROOMS.map(r => cellFor(day, r)).join("")}
+    </tr>`;
+  }).join("");
+
+  document.querySelectorAll("button.linkish").forEach(btn =>
+    btn.addEventListener("click", () => openDrawer(Number(btn.dataset.id))));
+}
+
+async function openDrawer(id) {
+  const r = await api(`/api/recommendations/${id}`);
+  document.getElementById("drawer-body").innerHTML = `
+    <h2>${r.stay_date} ／ ${r.room_name}</h2>
+    <div class="muted">基準 ${yen(r.base_rate)} ・ 下限 ${yen(r.floor_rate)} ・ 上限 ${yen(r.ceiling_rate)}</div>
+    <div class="explain">${r.explanation}</div>
+    <div style="font-size:26px;font-weight:600">${yen(r.recommended_price)}
+      <span class="delta ${(r.delta_pct || 0) >= 0 ? "up" : "down"}" style="font-size:14px">${pct(r.delta_pct)}</span></div>
+    <div class="muted" style="margin-bottom:10px">現在 ${yen(r.current_price)} ／ 競合中央値 ${yen(r.market_median)} ／ 稼働 ${r.occupancy_rate === null ? "—" : (r.occupancy_rate * 100).toFixed(0) + "%"}</div>
+    <div>${r.factors.map(f => `
+      <div class="factor">
+        <span>${f.label}</span>
+        <span class="v" style="color:${f.value > 1 ? "var(--up)" : (f.value < 1 ? "var(--down)" : "var(--muted)")}">×${f.value.toFixed(3)}</span>
+        <span class="d">${f.detail || ""}</span>
+      </div>`).join("")}</div>
+    ${r.status === "skipped" ? `<p class="muted">満室または販売停止のため、この日は反映対象になりません。</p>` : `
+    <div class="actions">
+      <button class="primary" id="d-approve">承認</button>
+      <button id="d-reject">見送り</button>
+      <input type="number" id="d-price" value="${Math.round(r.recommended_price)}" step="1000" style="width:110px">
+      <button id="d-override">この価格で確定</button>
+    </div>`}
+    <p class="muted" style="font-size:11px;margin-top:12px">計算日時: ${new Date(r.computed_at + "Z").toLocaleString("ja-JP")}</p>`;
+
+  document.getElementById("drawer").classList.add("open");
+  const send = async (action, price) => {
+    await api(`/api/recommendations/${r.id}/decision`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action, final_price: price || null }),
+    });
+    closeDrawer();
+    await loadCalendar();
+    await loadSummary();
+    toast("反映しました");
+  };
+  if (r.status !== "skipped") {
+    document.getElementById("d-approve").onclick = () => send("approve");
+    document.getElementById("d-reject").onclick = () => send("reject");
+    document.getElementById("d-override").onclick = () =>
+      send("override", Number(document.getElementById("d-price").value));
+  }
+}
+
+function closeDrawer() { document.getElementById("drawer").classList.remove("open"); }
+document.addEventListener("keydown", e => { if (e.key === "Escape") closeDrawer(); });
+document.addEventListener("click", e => {
+  const drawer = document.getElementById("drawer");
+  if (drawer.classList.contains("open") && !drawer.contains(e.target) && !e.target.closest("button.linkish")) closeDrawer();
+});
+
+document.getElementById("reload").onclick = () => { loadCalendar(); loadSummary(); };
+document.getElementById("collect").onclick = e => busy(e.target, "収集中…", async () => {
+  const r = await api("/api/jobs/collect", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+  toast(`収集完了: ${r.saved}件`);
+  await loadCalendar(); await loadSummary();
+});
+document.getElementById("recompute").onclick = e => busy(e.target, "計算中…", async () => {
+  const r = await api("/api/jobs/recommend", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+  toast(`推奨を更新: 提案${r.pending}件 / 据置${r.no_change}件`);
+  await loadCalendar(); await loadSummary();
+});
+document.getElementById("approve").onclick = e => busy(e.target, "承認中…", async () => {
+  const { from, to } = rangeParams();
+  const max = Number(document.getElementById("maxchange").value) / 100;
+  const r = await api("/api/approve-bulk", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ date_from: from, date_to: to, max_change: max }),
+  });
+  toast(`${r.approved}件を承認しました`);
+  await loadCalendar(); await loadSummary();
+});
+document.getElementById("publish").onclick = e => busy(e.target, "反映中…", async () => {
+  const r = await api("/api/jobs/publish", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+  toast(r.message || `${r.published}件を反映しました（${r.connector}）`);
+  await loadCalendar(); await loadSummary();
+});
+document.getElementById("export").onclick = () => {
+  const { from, to } = rangeParams();
+  window.location = `/api/export.csv?from=${from}&to=${to}`;
+};
+
+document.getElementById("from").value = new Date().toISOString().slice(0, 10);
+loadSummary();
+loadCalendar();
+</script>
+</body>
+</html>

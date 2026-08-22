@@ -1,0 +1,5 @@
+stay_date,competitor_code,competitor_name,price,basis,occupancy,plan_name,room_name,available
+2026-09-12,fufu_nara,ふふ奈良,88000,per_person,2,一休限定 スタンダード,和洋室,1
+2026-09-12,nara_hotel,奈良ホテル,42000,per_person,2,朝食付,本館ツイン,1
+2026-09-12,kitera_no_ie,紀寺の家,120000,per_room,2,一棟貸し 素泊まり,離れ,1
+2026-09-13,fufu_nara,ふふ奈良,,per_person,2,,,0

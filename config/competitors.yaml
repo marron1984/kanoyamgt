@@ -1,0 +1,78 @@
+# ------------------------------------------------------------------
+# 競合施設リスト
+#   tier:
+#     direct    : 直接競合（価格追随の主対象。market index の算出に使う）
+#     secondary : 準競合（参考。重みを下げて集計）
+#     reference : 参考（市場全体の動きを見るためだけ。index には入れない）
+#   weight: market index 算出時の重み
+#   rakuten_hotel_no は https://travel.rakuten.co.jp/HOTEL/<番号>/ の <番号>
+#   （未記入のものは初回セットアップ時に `kanoya competitors resolve` で解決）
+# ------------------------------------------------------------------
+competitors:
+  - code: fufu_nara
+    name: ふふ奈良
+    tier: direct
+    weight: 1.5
+    rakuten_hotel_no: ""
+    note: 同一商圏の最上位ラグジュアリー。ADR の天井を作る存在。
+
+  - code: nara_hotel
+    name: 奈良ホテル
+    tier: direct
+    weight: 1.2
+    rakuten_hotel_no: ""
+    note: クラシックホテル。奈良公園エリアのベンチマーク。
+
+  - code: jw_marriott_nara
+    name: JWマリオット・ホテル奈良
+    tier: direct
+    weight: 1.2
+    rakuten_hotel_no: ""
+    note: 外資ラグジュアリー。インバウンド需要の指標として有効。
+
+  - code: ando_hotel_nara
+    name: ANDO HOTEL 奈良若草山
+    tier: direct
+    weight: 1.0
+    rakuten_hotel_no: ""
+
+  - code: kitera_no_ie
+    name: 紀寺の家
+    tier: direct
+    weight: 0.8
+    rakuten_hotel_no: ""
+    note: 一棟貸し町家。小規模ラグジュアリーの代替選択肢。
+
+  - code: mikasa
+    name: 奈良万葉若草の宿 三笠
+    tier: secondary
+    weight: 0.6
+    rakuten_hotel_no: ""
+
+  - code: setre_naramachi
+    name: セトレ ならまち
+    tier: secondary
+    weight: 0.6
+    rakuten_hotel_no: ""
+
+  - code: musashino
+    name: 古都の宿 むさし野
+    tier: secondary
+    weight: 0.6
+    rakuten_hotel_no: ""
+    note: 奈良公園内の老舗旅館。2食付という商品形態が近い。
+
+  - code: asukaso
+    name: 飛鳥荘
+    tier: reference
+    weight: 0.3
+    rakuten_hotel_no: ""
+
+# エリア一括検索（個別施設を指定しない場合のフォールバック）
+area:
+  large_class_code: japan
+  middle_class_code: nara
+  small_class_code: nara
+  # この価格帯だけを market index の母集団にする（外れ値のビジホを除外）
+  min_charge: 25000
+  max_charge: 300000
