@@ -8,7 +8,7 @@
     }
   },
   "rewrites": [
-    { "source": "/(.*)", "destination": "/api/index" }
+    { "source": "/((?!api/debug).*)", "destination": "/api/index" }
   ],
   "headers": [
     {

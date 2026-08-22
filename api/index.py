@@ -29,7 +29,7 @@ _STARTUP_TRACEBACK = ""
 
 try:
     from kanoyamgt.api.main import app
-except Exception:  # noqa: BLE001 - 起動失敗の理由を画面に出すために全部拾う
+except BaseException:  # noqa: BLE001 - 起動失敗の理由を画面に出すために全部拾う
     _STARTUP_TRACEBACK = traceback.format_exc()
     app = None
 
@@ -82,10 +82,12 @@ def _failure_html():
  h1{font-size:18px;margin:0 0 4px}
  .lead{color:#6f6a63;font-size:13px;margin:0 0 18px}
  .hint{background:#fbf3e8;border:1px solid #e6d6bf;border-radius:8px;padding:12px 14px;margin:0 0 18px}
- table{width:100%%;border-collapse:collapse;margin-bottom:18px}
- th,td{padding:6px 8px;border-bottom:1px solid #eee;text-align:left;vertical-align:top;font-weight:400}
- th{color:#6f6a63;width:38%%;white-space:nowrap}
- pre{background:#f4f2ee;border-radius:8px;padding:12px;overflow-x:auto;font-size:11px;line-height:1.5}
+ table{width:100%%;border-collapse:collapse;margin-bottom:18px;table-layout:fixed}
+ th,td{padding:6px 8px;border-bottom:1px solid #eee;text-align:left;vertical-align:top;
+       font-weight:400;word-break:break-all}
+ th{color:#6f6a63;width:40%%}
+ pre{background:#f4f2ee;border-radius:8px;padding:12px;overflow-x:auto;font-size:11px;
+      line-height:1.5;white-space:pre-wrap;word-break:break-all}
 </style></head>
 <body><main>
 <h1>アプリを起動できませんでした</h1>
@@ -119,6 +121,7 @@ def _hint():
     return (
         "下の「エラーの内容」を確認してください。"
         "設定の入れ忘れであれば、Vercel の Environment Variables を直して再デプロイすれば直ります。"
+        " より詳しい情報は <code>/api/debug</code> で確認できます。"
     )
 
 
@@ -128,42 +131,52 @@ def _escape(text):
     )
 
 
-async def _fallback_app(scope, receive, send):
-    """起動に失敗したときだけ使う、原因を表示するだけの ASGI アプリ。"""
+class _FallbackApp:
+    """起動に失敗したときだけ使う、原因を表示するだけの ASGI アプリ。
 
-    if scope["type"] == "lifespan":
-        message = await receive()
-        while True:
-            if message["type"] == "lifespan.startup":
-                await send({"type": "lifespan.startup.complete"})
-            elif message["type"] == "lifespan.shutdown":
-                await send({"type": "lifespan.shutdown.complete"})
-                return
+    **素の async 関数ではなくクラスにしてある**のが肝。
+    Vercel の Python ランタイムは `app.__call__` がコルーチン関数かどうかで
+    ASGI か WSGI かを判定する。モジュール直下の `async def` は
+    `app.__call__` が method-wrapper になるため WSGI と誤判定され、
+    せっかくの診断画面を出す前に関数ごとクラッシュする。
+    """
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] == "lifespan":
             message = await receive()
+            while True:
+                if message["type"] == "lifespan.startup":
+                    await send({"type": "lifespan.startup.complete"})
+                elif message["type"] == "lifespan.shutdown":
+                    await send({"type": "lifespan.shutdown.complete"})
+                    return
+                message = await receive()
 
-    if scope["type"] != "http":
-        return
+        if scope["type"] != "http":
+            return
 
-    path = scope.get("path", "/")
-    if path == "/api/health":
-        body = b'{"status":"error","detail":"application failed to start"}'
-        content_type = b"application/json"
-    else:
-        body = _failure_html().encode("utf-8")
-        content_type = b"text/html; charset=utf-8"
+        path = scope.get("path", "/")
+        if path == "/api/health":
+            body = b'{"status":"error","detail":"application failed to start"}'
+            content_type = b"application/json"
+        else:
+            body = _failure_html().encode("utf-8")
+            content_type = b"text/html; charset=utf-8"
 
-    await send(
-        {
-            "type": "http.response.start",
-            "status": 500,
-            "headers": [
-                (b"content-type", content_type),
-                (b"cache-control", b"no-store"),
-            ],
-        }
-    )
-    await send({"type": "http.response.body", "body": body})
+        await send(
+            {
+                "type": "http.response.start",
+                "status": 500,
+                "headers": [
+                    (b"content-type", content_type),
+                    (b"cache-control", b"no-store"),
+                ],
+            }
+        )
+        await send({"type": "http.response.body", "body": body})
 
+
+_fallback_app = _FallbackApp()
 
 if app is None:
     app = _fallback_app

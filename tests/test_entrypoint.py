@@ -81,6 +81,19 @@ def test_the_fallback_flags_an_old_python(entrypoint, monkeypatch):
     assert "3.12" in entrypoint._hint()
 
 
+def test_the_fallback_is_recognised_as_an_asgi_app(entrypoint):
+    """Vercel は app.__call__ がコルーチン関数かで ASGI/WSGI を判定する。
+
+    素の async 関数だと __call__ が method-wrapper になり WSGI と誤判定され、
+    診断画面を出す前に関数ごとクラッシュする。ここを踏んで一度ハマったので固定する。
+    """
+
+    import inspect
+
+    assert inspect.iscoroutinefunction(entrypoint._fallback_app.__call__)
+    assert inspect.iscoroutinefunction(entrypoint.app.__call__)
+
+
 def test_the_traceback_is_escaped(entrypoint, monkeypatch):
     monkeypatch.setattr(entrypoint, "_STARTUP_TRACEBACK", "<script>alert(1)</script>")
     rendered = entrypoint._failure_html()
