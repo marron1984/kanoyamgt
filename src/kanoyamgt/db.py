@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+import os
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
-from sqlalchemy import create_engine
+from sqlalchemy import NullPool, create_engine
 from sqlalchemy.orm import Session, sessionmaker
 
 from .config import DATA_DIR, get_settings
@@ -27,14 +28,30 @@ def get_engine():
                 Path(path).parent.mkdir(parents=True, exist_ok=True)
             _engine = create_engine(url, future=True, connect_args={"check_same_thread": False})
         else:
-            _engine = create_engine(url, future=True, pool_pre_ping=True)
+            # サーバレスでは実行環境が使い回されたり捨てられたりするので、
+            # プロセス内でコネクションを抱え込まない。接続の多重化は
+            # Neon / PgBouncer などプール付きの接続文字列側に任せる。
+            serverless = bool(os.environ.get("VERCEL") or os.environ.get("AWS_LAMBDA_FUNCTION_NAME"))
+            _engine = create_engine(
+                url,
+                future=True,
+                pool_pre_ping=True,
+                poolclass=NullPool if serverless else None,
+            )
         _SessionLocal = sessionmaker(bind=_engine, expire_on_commit=False, future=True)
     return _engine
 
 
-def init_db() -> None:
-    """テーブルを作成する（存在すれば何もしない）。"""
+def init_db(force: bool = False) -> None:
+    """テーブルを作成する（存在すれば何もしない）。
 
+    サーバレスではコールドスタートのたびにテーブル確認が走ると往復が無駄なので、
+    KANOYA_AUTO_MIGRATE=false で止められるようにしてある。
+    その場合は日次バッチ側の `kanoya init` が用意する。
+    """
+
+    if not force and not get_settings().auto_migrate:
+        return
     Base.metadata.create_all(get_engine())
 
 

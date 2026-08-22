@@ -41,7 +41,7 @@ def _echo_json(data: dict) -> None:
 def init() -> None:
     """テーブルを作成し、競合マスタを YAML から同期する。"""
 
-    init_db()
+    init_db(force=True)
     with session_scope() as session:
         count = ingest.sync_competitors(session)
     prop = get_property()
@@ -52,11 +52,13 @@ def init() -> None:
 def collect(
     days: int = typer.Option(None, help="何日先まで調査するか"),
     as_of: str = typer.Option(None, help="調査日 (YYYY-MM-DD)。既定は今日"),
+    date_from: str = typer.Option(None, "--from", help="この宿泊日から調査する（部分更新用）"),
     collectors: str = typer.Option(None, help="使用するコレクター（カンマ区切り）"),
+    budget: float = typer.Option(None, help="この秒数を目安に打ち切る（0=無制限）"),
 ) -> None:
     """競合の販売価格を収集して市場指標を更新する。"""
 
-    init_db()
+    init_db(force=True)
     names = [c.strip() for c in collectors.split(",")] if collectors else None
     with session_scope() as session:
         summary = ingest.collect_rates(
@@ -64,6 +66,8 @@ def collect(
             as_of=date.fromisoformat(as_of) if as_of else None,
             horizon_days=days,
             collector_names=names,
+            date_from=date.fromisoformat(date_from) if date_from else None,
+            budget_seconds=budget,
         )
     _echo_json(summary)
 
@@ -75,7 +79,7 @@ def recommend(
 ) -> None:
     """推奨価格を計算する。"""
 
-    init_db()
+    init_db(force=True)
     with session_scope() as session:
         summary = recommend_svc.generate(
             session,
@@ -92,7 +96,7 @@ def daily(
 ) -> None:
     """毎朝の定常運転: 収集 → 推奨（必要なら反映まで）。"""
 
-    init_db()
+    init_db(force=True)
     with session_scope() as session:
         collected = ingest.collect_rates(session, horizon_days=days)
         computed = recommend_svc.generate(session, horizon_days=days)
@@ -110,7 +114,7 @@ def show(
 ) -> None:
     """推奨価格を一覧表示する。"""
 
-    init_db()
+    init_db(force=True)
     today = business_today()
     prop = get_property()
     with session_scope() as session:
@@ -140,7 +144,7 @@ def approve(
 ) -> None:
     """pending の推奨をまとめて承認する。"""
 
-    init_db()
+    init_db(force=True)
     today = business_today()
     with session_scope() as session:
         count = recommend_svc.approve_bulk(
@@ -156,7 +160,7 @@ def publish(
 ) -> None:
     """承認済みの価格を反映する。"""
 
-    init_db()
+    init_db(force=True)
     today = business_today()
     horizon = days if days is not None else get_settings().horizon_days
     with session_scope() as session:
@@ -175,7 +179,7 @@ def import_inventory(path: str = typer.Argument(None, help="在庫CSVのパス")
 
     from pathlib import Path
 
-    init_db()
+    init_db(force=True)
     with session_scope() as session:
         count = inventory_svc.import_inventory_csv(session, Path(path) if path else None)
     typer.echo(f"{count}件の在庫を取り込みました")
@@ -185,7 +189,7 @@ def import_inventory(path: str = typer.Argument(None, help="在庫CSVのパス")
 def demo(days: int = typer.Option(60, help="何日ぶんのデモデータを作るか")) -> None:
     """サンプルデータ一式を作る（オフラインで挙動を確認するため）。"""
 
-    init_db()
+    init_db(force=True)
     today = business_today()
     stay_dates = ingest.date_range(today, days)
     with session_scope() as session:
@@ -233,7 +237,7 @@ def serve(
 
     import uvicorn
 
-    init_db()
+    init_db(force=True)
     uvicorn.run("kanoyamgt.api.main:app", host=host, port=port, reload=reload)
 
 

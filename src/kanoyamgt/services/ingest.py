@@ -10,6 +10,8 @@ from __future__ import annotations
 
 import logging
 import statistics
+import time
+from collections.abc import Iterator
 from datetime import date, timedelta
 
 from sqlalchemy import delete, select
@@ -58,14 +60,38 @@ def sync_competitors(session: Session) -> int:
     return len(configured)
 
 
+#: 1回の外部呼び出しで扱う宿泊日数。
+#: 途中で打ち切られても、収集済みの日は確定した状態で残るようにするための区切り。
+CHUNK_DAYS = 7
+
+
+def _chunks(items: list[date], size: int) -> Iterator[list[date]]:
+    for i in range(0, len(items), size):
+        yield items[i : i + size]
+
+
 def collect_rates(
     session: Session,
     as_of: date | None = None,
     horizon_days: int | None = None,
     occupancy: int | None = None,
     collector_names: list[str] | None = None,
+    date_from: date | None = None,
+    budget_seconds: float | None = None,
 ) -> dict:
-    """全コレクターを回して rate_snapshots を更新する。"""
+    """全コレクターを回して rate_snapshots を更新する。
+
+    宿泊日を数日ずつに区切って収集する。理由は2つある。
+
+    * サーバレス（Vercel など）は1リクエストの実行時間に上限がある。
+      120日ぶんを一息に取ろうとすると必ず途中で殺され、何も残らない。
+      区切っておけば、時間切れでも「ここまでは今日のレートが入っている」状態で終われる。
+    * 古い行の入れ替えを区切り単位に閉じられる。全消ししてから入れ直す作りだと、
+      途中で落ちた瞬間にその日のデータが丸ごと消える。
+
+    budget_seconds を渡すと、その秒数を目安に切りのいいところで打ち切り、
+    どこまで進んだかを返す（`truncated` と `collected_through`）。
+    """
 
     settings = get_settings()
     prop = get_property()
@@ -73,16 +99,26 @@ def collect_rates(
     horizon_days = horizon_days if horizon_days is not None else settings.horizon_days
     occupancy = occupancy or prop.default_occupancy
     names = collector_names or settings.collector_names
+    if budget_seconds is None:
+        budget_seconds = settings.request_budget_seconds or None
+    deadline = (time.monotonic() + budget_seconds) if budget_seconds else None
 
     job = JobRun(job="collect_rates", started_at=now_utc())
     session.add(job)
     session.flush()
 
     sync_competitors(session)
-    stay_dates = date_range(as_of, horizon_days)
-    request = SearchRequest(stay_dates=stay_dates, occupancy=occupancy, los=1)
+    start = date_from or as_of
+    stay_dates = [start + timedelta(days=i) for i in range(horizon_days + 1)]
 
-    summary: dict = {"as_of": as_of.isoformat(), "collectors": {}, "saved": 0, "errors": []}
+    summary: dict = {
+        "as_of": as_of.isoformat(),
+        "collectors": {},
+        "saved": 0,
+        "errors": [],
+        "truncated": False,
+        "collected_through": None,
+    }
 
     for name in names:
         try:
@@ -92,51 +128,81 @@ def collect_rates(
                 logger.warning("コレクター %s をスキップ: %s", name, reason)
                 summary["collectors"][name] = {"skipped": reason}
                 continue
-            rates = collector.collect(request)
         except CollectorError as exc:
-            logger.error("コレクター %s が失敗: %s", name, exc)
+            logger.error("コレクター %s を作れませんでした: %s", name, exc)
             summary["collectors"][name] = {"error": str(exc)}
             summary["errors"].append(f"{name}: {exc}")
             continue
 
-        # 同じ調査日・同じ収集元の分は総入れ替えにして、
-        # 「前回は取れたが今回は満室で取れなかった」プランが残らないようにする
-        session.execute(
-            delete(RateSnapshot).where(
-                RateSnapshot.collected_on == as_of, RateSnapshot.source == name
-            )
-        )
         saved = 0
-        seen: set[tuple] = set()
-        for rate in rates:
-            key = (rate.competitor_code, rate.stay_date, rate.plan_key)
-            if key in seen:
-                continue
-            seen.add(key)
-            session.add(
-                RateSnapshot(
-                    collected_on=as_of,
-                    collected_at=now_utc(),
-                    source=name,
-                    competitor_code=rate.competitor_code,
-                    competitor_name=rate.competitor_name,
-                    stay_date=rate.stay_date,
-                    los=rate.los,
-                    occupancy=rate.occupancy,
-                    plan_key=rate.plan_key,
-                    plan_name=rate.plan_name,
-                    room_name=rate.room_name,
-                    price_per_person=rate.price_per_person,
-                    raw_price=rate.raw_price,
-                    currency=rate.currency,
-                    is_available=rate.is_available,
-                    meal_type=rate.meal_type,
-                    payload=rate.payload or None,
+        done_through: date | None = None
+
+        for chunk in _chunks(stay_dates, CHUNK_DAYS):
+            # 最初の区切りだけは必ず走らせる。
+            # 予算が極端に短くても「1件も取れずに終わる」状態にはしない。
+            if done_through is not None and deadline is not None and time.monotonic() >= deadline:
+                summary["truncated"] = True
+                logger.info("時間上限に達したため %s の収集を %s までで打ち切ります", name, done_through)
+                break
+
+            request = SearchRequest(stay_dates=chunk, occupancy=occupancy, los=1)
+            try:
+                rates = collector.collect(request)
+            except CollectorError as exc:
+                logger.error("コレクター %s が失敗: %s", name, exc)
+                summary["collectors"][name] = {"error": str(exc), "saved": saved}
+                summary["errors"].append(f"{name}: {exc}")
+                break
+
+            # この区切りぶんだけ入れ替える。
+            # 「前回は取れたが今回は満室で取れなかった」プランを残さないための総入れ替えだが、
+            # 範囲を区切ることで、収集していない日を巻き添えにしない。
+            session.execute(
+                delete(RateSnapshot).where(
+                    RateSnapshot.collected_on == as_of,
+                    RateSnapshot.source == name,
+                    RateSnapshot.stay_date.in_(chunk),
                 )
             )
-            saved += 1
-        summary["collectors"][name] = {"saved": saved}
+            seen: set[tuple] = set()
+            for rate in rates:
+                key = (rate.competitor_code, rate.stay_date, rate.plan_key)
+                if key in seen:
+                    continue
+                seen.add(key)
+                session.add(
+                    RateSnapshot(
+                        collected_on=as_of,
+                        collected_at=now_utc(),
+                        source=name,
+                        competitor_code=rate.competitor_code,
+                        competitor_name=rate.competitor_name,
+                        stay_date=rate.stay_date,
+                        los=rate.los,
+                        occupancy=rate.occupancy,
+                        plan_key=rate.plan_key,
+                        plan_name=rate.plan_name,
+                        room_name=rate.room_name,
+                        price_per_person=rate.price_per_person,
+                        raw_price=rate.raw_price,
+                        currency=rate.currency,
+                        is_available=rate.is_available,
+                        meal_type=rate.meal_type,
+                        payload=rate.payload or None,
+                    )
+                )
+                saved += 1
+
+            session.flush()
+            done_through = chunk[-1]
+
+        if "error" not in summary["collectors"].get(name, {}):
+            summary["collectors"][name] = {"saved": saved}
         summary["saved"] += saved
+        if done_through is not None:
+            current = summary["collected_through"]
+            if current is None or done_through.isoformat() < current:
+                summary["collected_through"] = done_through.isoformat()
 
     session.flush()
     market = aggregate_market(session, as_of=as_of, stay_dates=stay_dates)

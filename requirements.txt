@@ -1,0 +1,19 @@
+# Vercel の Python ランタイムがこのファイルから依存をインストールする。
+#
+#   pyproject.toml と二重管理になるため、CI（.github/workflows/ci.yml の
+#   vercel ジョブ）で「これだけを入れて api/index.py が起動するか」を毎回確かめている。
+#   依存を足すときは両方を更新すること。
+#
+#   uvicorn は含めない。サーバレスでは Vercel 側が ASGI を直接呼ぶため不要。
+
+fastapi>=0.110
+jinja2>=3.1
+sqlalchemy>=2.0
+pydantic>=2.6
+pydantic-settings>=2.2
+httpx>=0.27
+pyyaml>=6.0
+python-dateutil>=2.9
+itsdangerous>=2.1
+python-multipart>=0.0.9
+psycopg[binary]>=3.1

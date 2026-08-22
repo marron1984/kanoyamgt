@@ -22,10 +22,10 @@
 GitHub（コードと設定）
    │ push すると自動デプロイ
    ▼
-Render（Webアプリ + PostgreSQL）  ← 女将・支配人がブラウザ／スマホから承認
-   ▲
-   │ 毎朝 5:30 JST に API を叩く
-GitHub Actions（日次バッチ）
+Vercel（ダッシュボード）────┐
+   ↑ 女将・支配人が承認      ├──▶ Neon（PostgreSQL）
+GitHub Actions（日次バッチ）─┘
+   毎朝 5:30 JST に収集・推奨
 ```
 
 | やること | 場所 |
@@ -36,10 +36,15 @@ GitHub Actions（日次バッチ）
 | バッチが動いたか確認 | GitHub の Actions タブ |
 
 **手順は [docs/deployment.md](docs/deployment.md)**（所要 20〜30分、すべてブラウザ）。
-Render 以外に Railway / Fly.io / Cloud Run / VPS でも同じ `Dockerfile` で動きます。
 
-> スケジューラを GitHub Actions に置いているのは、無料枠の Web ホスティングが
-> アイドルでプロセスを止めてしまい、アプリ内 cron が当てにならないためです。
+> **重い処理を Vercel に置いていない理由**: サーバレス関数には実行時間の上限
+> （プランにより 10〜300秒）があります。120日ぶんの空室検索は楽天APIのレート制限を
+> 守ると10分以上かかるので、関数の中では終わりません。収集と推奨は GitHub Actions が
+> DB に直接つないで回し、Vercel はダッシュボードと承認だけを受け持ちます。
+>
+> Railway / Fly.io / VPS で動かしたい場合は同梱の `Dockerfile` が使えます。
+> 常駐プロセスなら `KANOYA_ENABLE_SCHEDULER=true` でアプリ内 cron が使え、
+> GitHub Actions すら不要になります。
 
 ### 公開時の守り
 
@@ -48,7 +53,7 @@ Render 以外に Railway / Fly.io / Cloud Run / VPS でも同じ `Dockerfile` �
 - 画面は共有パスワードでログイン（署名付きセッション Cookie、5回失敗で5分ロックアウト）
 - 日次バッチは `Authorization: Bearer` トークン
 - `KANOYA_ACCESS_PASSWORD` を設定し忘れたまま公開した場合、**開けっ放しにはならず** 外部アクセスを 503 で拒否します
-- `/docs` `/openapi.json` は既定で無効
+- `/docs` `/openapi.json` は既定で無効、`nosniff` / `X-Frame-Options` / HSTS を付与
 
 ## 手元で動かす（開発・動作確認）
 
@@ -108,9 +113,11 @@ kanoya serve         # http://127.0.0.1:8000 でダッシュボード
 ## 構成
 
 ```
+api/index.py      Vercel サーバレス関数のエントリポイント
+vercel.json       Vercel の設定（rewrites・実行時間・セキュリティヘッダ）
+requirements.txt  Vercel 用の依存リスト（CI で pyproject との整合を検証）
 .github/workflows/ CI と日次バッチ（GitHub Actions）
-Dockerfile        どのコンテナホスティングでも動く実行環境
-render.yaml       Render Blueprint（Webアプリ + Postgres を一括作成）
+Dockerfile        Vercel 以外（Railway / Fly.io / VPS）で動かすとき用
 config/           運用者が育てる設定（施設・競合・価格係数・イベント）
 src/kanoyamgt/
   collectors/     レート収集（楽天API / 手入力CSV / サンプル生成）
@@ -119,7 +126,7 @@ src/kanoyamgt/
   connectors/     サイトコントローラー連携（CSV / dryrun / HTTP骨格）
   api/ web/       FastAPI とダッシュボード
   jobs/           日次バッチ
-tests/            90件。価格ロジックと認証は全部ここで固定している
+tests/            93件。価格ロジックと認証は全部ここで固定している
 docs/             設計・運用・デプロイ・連携ロードマップ
 ```
 
@@ -154,4 +161,10 @@ python -m ruff check .  # 静的チェック
 docker build -t kanoya . && docker run -p 8000:8000 kanoya
 ```
 
-push すると GitHub Actions が ruff・pytest・Docker ビルド・起動確認まで回します。
+push すると GitHub Actions が3つ回ります。
+
+| ジョブ | 内容 |
+| --- | --- |
+| `test` | ruff・pytest・CLI の一連の流れ（収集→推奨→承認→反映） |
+| `docker` | イメージのビルド、起動確認、未認証アクセスが401で弾かれること |
+| `vercel` | `requirements.txt` だけの環境で `api/index.py` が起動するか（依存の二重管理が壊れていないか） |

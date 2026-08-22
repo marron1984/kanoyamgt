@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 
 import yaml
+from pydantic import model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -41,6 +42,13 @@ DATA_DIR = Path(os.environ.get("KANOYA_DATA_DIR") or PROJECT_ROOT / "data")
 EXPORT_DIR = Path(os.environ.get("KANOYA_EXPORT_DIR") or PROJECT_ROOT / "exports")
 
 
+DEFAULT_SQLITE_URL = f"sqlite:///{DATA_DIR / 'kanoya.db'}"
+
+#: ホスティングが自動で入れてくれる接続文字列。上から順に見る。
+#: （Vercel + Neon 連携は POSTGRES_URL を、多くの PaaS は DATABASE_URL を入れる）
+_MANAGED_DB_ENV_KEYS = ("POSTGRES_URL", "DATABASE_URL", "POSTGRES_URL_NON_POOLING")
+
+
 class Settings(BaseSettings):
     """環境変数（KANOYA_ プレフィックス）。"""
 
@@ -51,7 +59,7 @@ class Settings(BaseSettings):
         extra="ignore",
     )
 
-    database_url: str = f"sqlite:///{DATA_DIR / 'kanoya.db'}"
+    database_url: str = DEFAULT_SQLITE_URL
     collectors: str = "sample"
     rakuten_application_id: str = ""
     rakuten_affiliate_id: str = ""
@@ -79,6 +87,30 @@ class Settings(BaseSettings):
     enable_scheduler: bool = False
     #: 公開URL（ログイン後のリダイレクトやドキュメント表示に使う）。
     public_base_url: str = ""
+    #: 1リクエストで収集に使ってよい秒数（0 = 無制限）。
+    #: サーバレスは実行時間に上限があるため、そこで殺される前に切り上げる。
+    request_budget_seconds: float = 0.0
+    #: 起動時にテーブルを作るか。
+    #: サーバレスではコールドスタートのたびに走ると無駄なので false にし、
+    #: 日次バッチ側（`kanoya init`）で用意する。
+    auto_migrate: bool = True
+
+    @model_validator(mode="after")
+    def _adopt_managed_database_url(self) -> Settings:
+        """ホスティングが用意した接続文字列を拾う。
+
+        Vercel の Neon 連携や多くの PaaS は POSTGRES_URL / DATABASE_URL を
+        勝手に注入する。KANOYA_DATABASE_URL に手で写させると転記ミスの元なので、
+        明示指定が無いときだけ、そちらを使う。
+        """
+
+        if self.database_url == DEFAULT_SQLITE_URL:
+            for key in _MANAGED_DB_ENV_KEYS:
+                value = os.environ.get(key)
+                if value:
+                    self.database_url = value
+                    break
+        return self
 
     @property
     def collector_names(self) -> list[str]:
@@ -88,7 +120,7 @@ class Settings(BaseSettings):
     def sqlalchemy_url(self) -> str:
         """ホスティング事業者が渡してくる接続文字列を SQLAlchemy 用に正規化する。
 
-        Render や Heroku の Postgres は `postgres://` 形式で環境変数を渡してくるが、
+        Heroku 系の PaaS は `postgres://` 形式で環境変数を渡してくるが、
         SQLAlchemy 2.x はこのスキームを受け付けない。ここで吸収しておかないと、
         環境変数を貼り付けただけで起動に失敗する。
         """

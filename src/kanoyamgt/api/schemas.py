@@ -119,6 +119,8 @@ class BulkApproveIn(BaseModel):
 class JobIn(BaseModel):
     days: int | None = None
     connector: str | None = None
+    #: この宿泊日から収集する（部分更新用）。省略時は今日から。
+    date_from: date | None = None
 
 
 class CompetitorOut(BaseModel):

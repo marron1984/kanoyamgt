@@ -1,0 +1,14 @@
+# デプロイに含めないもの（関数の起動を軽くする）
+.github/
+tests/
+docs/
+exports/
+data/*.db
+data/*.sqlite3
+Dockerfile
+.dockerignore
+.env
+.env.local
+__pycache__/
+.pytest_cache/
+.ruff_cache/

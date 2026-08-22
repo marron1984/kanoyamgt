@@ -68,3 +68,48 @@ jobs:
         run: |
           docker logs kanoya-ci || true
           docker rm -f kanoya-ci || true
+
+  vercel:
+    # Vercel は requirements.txt からしか依存を入れない。
+    # pyproject.toml との二重管理が壊れていないかを、実際にその環境で起動して確かめる。
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: requirements.txt だけをインストール
+        run: pip install -r requirements.txt
+
+      - name: サーバレスのエントリポイントが起動するか
+        env:
+          KANOYA_ACCESS_PASSWORD: ci-password
+          KANOYA_SECRET_KEY: ci-secret
+          KANOYA_DATABASE_URL: sqlite:////tmp/ci.db
+        run: |
+          python - <<'PY'
+          import sys
+          sys.path.insert(0, "api")
+          from starlette.testclient import TestClient
+          import index
+
+          with TestClient(index.app) as client:
+              assert client.get("/api/health").json() == {"status": "ok"}
+              # 未ログインで画面もAPIも通らないこと
+              assert client.get("/", follow_redirects=False).status_code == 303
+              assert client.get("/api/summary").status_code == 401
+              # ログインすればダッシュボードが出ること
+              client.post("/login", data={"password": "ci-password", "next": "/"},
+                          follow_redirects=False)
+              page = client.get("/")
+              assert page.status_code == 200 and "鹿のや" in page.text
+              assert client.get("/static/app.css").status_code == 200
+          print("Vercel エントリポイント OK")
+          PY
+
+      - name: vercel.json の妥当性
+        run: python -c "import json;json.load(open('vercel.json'));print('vercel.json OK')"

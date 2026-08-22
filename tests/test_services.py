@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import statistics
-from datetime import timedelta
+from datetime import date, timedelta
 
 import pytest
 
@@ -255,3 +255,69 @@ def test_dryrun_publish_produces_no_export_file(session, today):
         session, date_from=today, date_to=today + timedelta(days=2), connector_name="dryrun"
     )
     assert result["export_id"] is None
+
+
+def test_collection_is_chunked_so_a_timeout_still_leaves_usable_data(session, today, monkeypatch):
+    """サーバレスの実行時間上限で切られても、途中までは確定した状態で残ること。"""
+
+    from kanoyamgt.services import ingest as ingest_module
+
+    # 2区切り目に入る前に予算を使い切った状態を作る
+    monkeypatch.setattr(ingest_module, "CHUNK_DAYS", 7)
+    summary = ingest.collect_rates(
+        session,
+        as_of=today,
+        horizon_days=60,
+        collector_names=["sample"],
+        budget_seconds=-1,  # 最初の区切りだけ実行される
+    )
+
+    assert summary["truncated"] is True
+    assert summary["saved"] > 0
+    assert summary["collected_through"] == (today + timedelta(days=6)).isoformat()
+
+    stay_dates = {r.stay_date for r in session.query(RateSnapshot).all()}
+    assert min(stay_dates) == today
+    assert max(stay_dates) == today + timedelta(days=6)
+
+
+def test_a_partial_recollection_does_not_wipe_the_days_it_skipped(session, today):
+    """部分更新しても、収集しなかった日のレートを巻き添えで消さないこと。"""
+
+    ingest.collect_rates(session, as_of=today, horizon_days=20, collector_names=["sample"])
+    before = session.query(RateSnapshot).count()
+    assert before > 0
+
+    ingest.collect_rates(
+        session,
+        as_of=today,
+        horizon_days=6,
+        date_from=today,
+        collector_names=["sample"],
+    )
+    after = session.query(RateSnapshot).count()
+    assert after == before  # 入れ替えは対象範囲だけ
+
+    far = today + timedelta(days=18)
+    assert session.query(RateSnapshot).filter(RateSnapshot.stay_date == far).count() > 0
+
+
+def test_collection_can_resume_from_where_it_stopped(session, today):
+    first = ingest.collect_rates(
+        session, as_of=today, horizon_days=30, collector_names=["sample"], budget_seconds=-1
+    )
+    assert first["truncated"] is True
+
+    resume_from = date.fromisoformat(first["collected_through"]) + timedelta(days=1)
+    second = ingest.collect_rates(
+        session,
+        as_of=today,
+        horizon_days=23,
+        date_from=resume_from,
+        collector_names=["sample"],
+    )
+    assert second["truncated"] is False
+
+    stay_dates = {r.stay_date for r in session.query(RateSnapshot).all()}
+    assert max(stay_dates) == today + timedelta(days=30)
+    assert len(stay_dates) == 31  # 抜けが無い

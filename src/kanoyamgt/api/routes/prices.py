@@ -241,7 +241,19 @@ def market(
 # ---- ジョブ ----------------------------------------------------------
 @router.post("/jobs/collect")
 def job_collect(body: JobIn | None = None, session: Session = Depends(get_session)) -> dict:
-    return ingest.collect_rates(session, horizon_days=(body.days if body else None))
+    """競合レートを収集する。
+
+    サーバレスでは1リクエストの実行時間に上限があるため、
+    KANOYA_REQUEST_BUDGET_SECONDS を目安に切りのいいところで打ち切る。
+    打ち切られた場合は `truncated` が true で返り、
+    `collected_through` の翌日から続きを叩けばよい。
+    """
+
+    return ingest.collect_rates(
+        session,
+        horizon_days=(body.days if body else None),
+        date_from=(body.date_from if body else None),
+    )
 
 
 @router.post("/jobs/recommend")

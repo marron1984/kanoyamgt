@@ -1,12 +1,20 @@
 name: 日次プライシング
 
-# 毎朝 05:30 JST（= 20:30 UTC 前日）に、公開中のアプリへジョブを投げる。
-# ホスティングの cron 機能に依存せず、無料枠でも確実に回るようにこの形にしている。
+# 毎朝 05:30 JST（= 20:30 UTC 前日）に、競合レートの収集と推奨価格の再計算を行う。
+#
+# 重い処理を Vercel ではなくここで回している理由:
+#   Vercel のサーバレス関数には実行時間の上限（プランにより 10〜300 秒）がある。
+#   120日ぶんの空室検索は、楽天APIのレート制限（毎秒1リクエスト目安）を守ると
+#   10分以上かかるため、そもそも関数の中では終わらない。
+#   GitHub Actions なら1ジョブ6時間まで使えるので、DBに直接つないで走らせる。
+#   Vercel 側はダッシュボードの表示と承認だけを受け持つ。
 #
 # 必要な設定（リポジトリの Settings → Secrets and variables → Actions）:
-#   Secrets   KANOYA_APP_URL    例: https://kanoya-pricing.onrender.com
-#             KANOYA_API_TOKEN  Render が自動生成したトークン
-#   Variables KANOYA_AUTO_PUBLISH  "true" にすると承認済みの反映まで自動で行う（既定 false）
+#   Secrets   KANOYA_DATABASE_URL            Neon などの接続文字列
+#             KANOYA_RAKUTEN_APPLICATION_ID  楽天ウェブサービスのアプリID
+#   Variables KANOYA_COLLECTORS              rakuten,manual（未設定なら sample）
+#             KANOYA_HORIZON_DAYS            120
+#             KANOYA_AUTO_PUBLISH            true にすると反映まで自動で行う
 
 on:
   schedule:
@@ -18,86 +26,75 @@ on:
         type: boolean
         default: false
 
+concurrency:
+  group: kanoya-daily
+  cancel-in-progress: false
+
 jobs:
   pricing:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 60
     env:
-      APP_URL: ${{ secrets.KANOYA_APP_URL }}
-      TOKEN: ${{ secrets.KANOYA_API_TOKEN }}
+      KANOYA_DATABASE_URL: ${{ secrets.KANOYA_DATABASE_URL }}
+      KANOYA_RAKUTEN_APPLICATION_ID: ${{ secrets.KANOYA_RAKUTEN_APPLICATION_ID }}
+      KANOYA_COLLECTORS: ${{ vars.KANOYA_COLLECTORS || 'sample' }}
+      KANOYA_HORIZON_DAYS: ${{ vars.KANOYA_HORIZON_DAYS || '120' }}
+      KANOYA_TIMEZONE: Asia/Tokyo
+      KANOYA_CONNECTOR: csv
+      KANOYA_AUTO_PUBLISH: "false"
+
     steps:
       - name: 設定の確認
         run: |
-          if [ -z "$APP_URL" ] || [ -z "$TOKEN" ]; then
-            echo "::error::KANOYA_APP_URL と KANOYA_API_TOKEN をリポジトリの Secrets に設定してください"
+          if [ -z "$KANOYA_DATABASE_URL" ]; then
+            echo "::error::KANOYA_DATABASE_URL をリポジトリの Secrets に設定してください"
             exit 1
           fi
+          if [ "$KANOYA_COLLECTORS" = "sample" ]; then
+            echo "::warning::KANOYA_COLLECTORS が sample のままです。本物の競合価格は入りません"
+          fi
 
-      - name: アプリを起こす
-        # 無料プランはアイドルでスリープする。復帰に1分ほどかかるので待つ。
-        run: |
-          for i in $(seq 1 20); do
-            if curl -fsS --max-time 20 "$APP_URL/api/health" > /dev/null; then
-              echo "起動を確認しました（${i}回目）"
-              exit 0
-            fi
-            echo "起動待ち… (${i}/20)"
-            sleep 15
-          done
-          echo "::error::アプリが応答しません: $APP_URL"
-          exit 1
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: 依存をインストール
+        run: pip install -e ".[postgres]"
+
+      - name: テーブルと競合マスタを用意
+        run: kanoya init
 
       - name: 競合レートを収集
-        run: |
-          curl -fsS --max-time 900 -X POST "$APP_URL/api/jobs/collect" \
-            -H "Authorization: Bearer $TOKEN" \
-            -H "Content-Type: application/json" \
-            -d '{}' | tee collect.json
-          python -c "
-          import json, sys
-          data = json.load(open('collect.json'))
-          print(f\"収集 {data['saved']}件 / 市場サマリ {data.get('market_days')}日分\")
-          if data.get('errors'):
-              print('::warning::' + ' / '.join(data['errors']))
-          "
+        run: kanoya collect | tee collect.json
 
       - name: 推奨価格を再計算
-        run: |
-          curl -fsS --max-time 900 -X POST "$APP_URL/api/jobs/recommend" \
-            -H "Authorization: Bearer $TOKEN" \
-            -H "Content-Type: application/json" \
-            -d '{}' | tee recommend.json
-          python -c "
-          import json
-          data = json.load(open('recommend.json'))
-          print(f\"要確認 {data.get('pending')}件 / 据置 {data.get('no_change')}件 / 対象外 {data.get('skipped')}件\")
-          "
+        run: kanoya recommend | tee recommend.json
 
       - name: 承認済みを反映
         if: ${{ inputs.publish || vars.KANOYA_AUTO_PUBLISH == 'true' }}
-        run: |
-          curl -fsS --max-time 300 -X POST "$APP_URL/api/jobs/publish" \
-            -H "Authorization: Bearer $TOKEN" \
-            -H "Content-Type: application/json" \
-            -d '{}' | tee publish.json
-          cat publish.json
+        run: kanoya publish | tee publish.json
 
       - name: 実行結果をサマリに残す
         if: always()
         run: |
           {
-            echo "## 日次プライシング $(TZ=Asia/Tokyo date '+%Y-%m-%d %H:%M')"
+            echo "## 日次プライシング $(TZ=Asia/Tokyo date '+%Y-%m-%d %H:%M') JST"
             echo ""
             for f in collect.json recommend.json publish.json; do
               [ -f "$f" ] || continue
-              echo "### $f"
+              echo "### ${f%.json}"
               echo '```json'
               cat "$f"
               echo ""
               echo '```'
             done
-            echo ""
-            echo "[ダッシュボードを開く](${APP_URL})"
+            if [ -n "${{ vars.KANOYA_APP_URL }}" ]; then
+              echo ""
+              echo "[ダッシュボードで承認する](${{ vars.KANOYA_APP_URL }})"
+            fi
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: 実行ログを保存
