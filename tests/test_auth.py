@@ -52,7 +52,9 @@ def unsecured(db, monkeypatch):
 
 # ----------------------------------------------------------------------
 def test_health_stays_public_for_uptime_checks(secured):
-    assert secured.get("/api/health").json() == {"status": "ok"}
+    body = secured.get("/api/health").json()
+    assert body["status"] == "ok"
+    assert body["build"]  # どのビルドが動いているかを常に名乗る
 
 
 def test_dashboard_redirects_to_login_when_signed_out(secured):

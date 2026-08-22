@@ -4,11 +4,11 @@
     "api/index.py": {
       "memory": 1024,
       "maxDuration": 60,
-      "includeFiles": "**"
+      "includeFiles": "{src,config}/**"
     }
   },
   "rewrites": [
-    { "source": "/((?!api/debug|version\\.txt).*)", "destination": "/api/index" }
+    { "source": "/(.*)", "destination": "/api/index" }
   ],
   "headers": [
     {

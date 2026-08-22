@@ -29,7 +29,7 @@ def seeded(db):
 
 
 def test_health(client):
-    assert client.get("/api/health").json() == {"status": "ok"}
+    assert client.get("/api/health").json()["status"] == "ok"
 
 
 def test_dashboard_renders(client):

@@ -100,7 +100,7 @@ def test_a_healthy_configuration_starts_normally(db, monkeypatch):
     module = _fresh_app()
 
     with TestClient(module.app) as client:
-        assert client.get("/api/health").json() == {"status": "ok"}
+        assert client.get("/api/health").json()["status"] == "ok"
         assert module.startup_error() == {}
 
 

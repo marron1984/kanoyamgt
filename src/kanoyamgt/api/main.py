@@ -25,6 +25,7 @@ from fastapi.templating import Jinja2Templates
 from sqlalchemy.exc import SQLAlchemyError
 from starlette.middleware.sessions import SessionMiddleware
 
+from .. import BUILD_MARKER, __version__
 from ..config import CONFIG_DIR, get_property, get_settings, reload_configs
 from ..db import init_db, session_scope
 from ..services.ingest import sync_competitors
@@ -216,7 +217,10 @@ def _setup_response(request: Request, problem: dict[str, str], status: int = 503
             {"detail": problem["title"], "action": problem.get("action", "")}, status_code=status
         )
     return templates.TemplateResponse(
-        request, "setup.html", {"problem": problem}, status_code=status
+        request,
+        "setup.html",
+        {"problem": problem, "build": BUILD_MARKER},
+        status_code=status,
     )
 
 
@@ -268,9 +272,10 @@ def health() -> JSONResponse:
 
     if _STARTUP_ERROR:
         return JSONResponse(
-            {"status": "error", "detail": _STARTUP_ERROR["title"]}, status_code=503
+            {"status": "error", "detail": _STARTUP_ERROR["title"], "build": BUILD_MARKER},
+            status_code=503,
         )
-    return JSONResponse({"status": "ok"})
+    return JSONResponse({"status": "ok", "version": __version__, "build": BUILD_MARKER})
 
 
 @app.get("/login", response_class=HTMLResponse)
@@ -283,6 +288,7 @@ def login_form(request: Request, next: str = "/", error: str | None = None) -> H
             "next": next,
             "error": error,
             "password_configured": bool(get_settings().access_password),
+            "build": BUILD_MARKER,
         },
     )
 

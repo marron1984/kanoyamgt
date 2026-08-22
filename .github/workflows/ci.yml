@@ -98,7 +98,7 @@ jobs:
           import index
 
           with TestClient(index.app) as client:
-              assert client.get("/api/health").json() == {"status": "ok"}
+              assert client.get("/api/health").json()["status"] == "ok"
               # 未ログインで画面もAPIも通らないこと
               assert client.get("/", follow_redirects=False).status_code == 303
               assert client.get("/api/summary").status_code == 401
@@ -130,7 +130,7 @@ jobs:
 
           assert not hasattr(index, "handler"), "正常時に handler が生えている"
           with TestClient(index.app) as client:
-              assert client.get("/api/health").json() == {"status": "ok"}
+              assert client.get("/api/health").json()["status"] == "ok"
           print("src/ 無しでも起動 OK")
           PY
 
