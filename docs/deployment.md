@@ -171,6 +171,15 @@ Vercel の ASGI 判定を通らなくても応答します。返ってくる内�
 > どちらも `tests/test_entrypoint.py` と `tests/test_vercel_config.py` で
 > 構文レベルの検査を入れてあります。
 
+> ⚠ **ビルドは成功するのにリクエストで `FUNCTION_INVOCATION_FAILED` になる**場合、
+> Python のバージョンを疑ってください。`models.py` は SQLAlchemy の
+> `Mapped[str | None]` を使っており、この注釈は実行時に評価されるため
+> Python 3.9 では import した瞬間に TypeError になります。
+> pip はモジュールを import しないのでビルドは通ってしまい、
+> 最初のリクエストで初めて落ちます。
+> リポジトリ直下の `Pipfile` で 3.12 を指定してあります
+> （依存は従来どおり `requirements.txt` から入ります）。
+
 この診断も環境変数の値は出しません（トレースに混ざっていた場合も伏せ字にします）。
 原因が分かって不要になったら `api/debug.py` を消して構いません。
 

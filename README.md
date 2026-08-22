@@ -119,6 +119,7 @@ kanoya serve         # http://127.0.0.1:8000 でダッシュボード
 
 ```
 api/index.py      Vercel サーバレス関数のエントリポイント（app はトップレベル必須）
+Pipfile           Vercel の Python バージョン指定（3.12）。依存管理には使わない
 api/debug.py      デプロイ診断（/api/debug）。標準ライブラリのみで動く最後の砦
 vercel.json       Vercel の設定（rewrites・実行時間・セキュリティヘッダ）
 requirements.txt  Vercel 用の依存リスト（CI で pyproject との整合を検証）
@@ -132,7 +133,7 @@ src/kanoyamgt/
   connectors/     サイトコントローラー連携（CSV / dryrun / HTTP骨格）
   api/ web/       FastAPI とダッシュボード
   jobs/           日次バッチ
-tests/            128件。価格ロジック・認証・起動失敗時の挙動・デプロイ設定を固定している
+tests/            136件。価格ロジック・認証・起動失敗時の挙動・デプロイ設定を固定している
 docs/             設計・運用・デプロイ・連携ロードマップ
 ```
 

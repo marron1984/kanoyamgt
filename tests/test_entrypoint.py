@@ -7,7 +7,9 @@ Vercel はビルド時に `api/index.py` を静的解析して、トップレベ
     「Found api/index.py but it does not define a top-level "app"
     FastAPI instance.」でビルドが落ち、本番が6回ぶん古いまま止まった。
 
-同じことを二度やらないよう、構文レベルで検査する。
+いまは「先に空の FastAPI を代入してから本体を読み込む」形にして、
+静的解析にも見つかり、読み込みに失敗しても理由を返せるようにしてある。
+その構造を構文レベルで検査する。
 """
 
 from __future__ import annotations
@@ -45,7 +47,10 @@ def _binds_app(node: ast.AST) -> bool:
 
 
 def test_app_is_bound_at_the_top_level(tree):
-    """Vercel の静的解析が見つけられる位置に app があること。"""
+    """Vercel の静的解析が見つけられる位置に app があること。
+
+    ここが崩れるとビルドが通らず、本番が古いデプロイのまま止まる。
+    """
 
     assert any(_binds_app(node) for node in tree.body), (
         "api/index.py のトップレベルに app の束縛が無い。"
@@ -53,18 +58,15 @@ def test_app_is_bound_at_the_top_level(tree):
     )
 
 
-def test_app_is_not_hidden_inside_a_try_or_condition(tree):
-    """try / if の中に隠すと静的解析から見えなくなる。"""
+def test_the_top_level_binding_is_a_fastapi_instance(tree):
+    """静的解析は FastAPI のインスタンスを探している。"""
 
-    for node in ast.walk(tree):
-        if isinstance(node, (ast.Try, ast.If, ast.FunctionDef, ast.AsyncFunctionDef)):
-            for child in ast.walk(node):
-                if child is not node and _binds_app(child):
-                    raise AssertionError(
-                        f"app の束縛が {type(node).__name__} の中にある "
-                        f"({ENTRYPOINT.name}:{getattr(child, 'lineno', '?')})。"
-                        "トップレベルに出すこと。"
-                    )
+    for node in tree.body:
+        if isinstance(node, ast.Assign) and _binds_app(node):
+            assert isinstance(node.value, ast.Call)
+            assert getattr(node.value.func, "id", "") == "FastAPI"
+            return
+    pytest.fail("トップレベルに app = FastAPI(...) が無い")
 
 
 def test_it_exposes_a_fastapi_app(entrypoint):
@@ -88,3 +90,33 @@ def test_no_handler_is_exposed(entrypoint):
     """
 
     assert not hasattr(entrypoint, "handler")
+
+
+def test_the_real_app_replaces_the_placeholder(entrypoint):
+    """本体を読み込めたら、空の FastAPI ではなく本物が公開されること。"""
+
+    assert entrypoint._STARTUP_TRACEBACK == ""
+    assert entrypoint.app.title == "鹿のや ダイレクトプライシング"
+
+
+def test_the_failure_text_names_the_environment(entrypoint):
+    text = entrypoint._failure_text()
+    assert "アプリを起動できませんでした" in text
+    assert "Python" in text
+    assert "/api/debug" in text
+
+
+def test_the_failure_text_hides_secret_values(entrypoint, monkeypatch):
+    monkeypatch.setenv("KANOYA_DATABASE_URL", "postgres://user:hunter2secret@host/db")
+    monkeypatch.setattr(
+        entrypoint, "_STARTUP_TRACEBACK", "could not connect to postgres://user:hunter2secret@host/db"
+    )
+    text = entrypoint._failure_text()
+    assert "hunter2secret" not in text
+    assert "***" in text
+
+
+def test_an_old_python_is_called_out(entrypoint, monkeypatch):
+    monkeypatch.setattr(entrypoint.sys, "version_info", (3, 9, 0))
+    monkeypatch.setattr(entrypoint, "_STARTUP_TRACEBACK", "TypeError: unsupported operand")
+    assert "3.12" in entrypoint._failure_text()

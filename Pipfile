@@ -1,0 +1,19 @@
+# Vercel の Python バージョン指定専用のファイル。
+#
+#   依存の管理には使わない（Pipfile.lock を置かないので、
+#   Vercel は従来どおり requirements.txt からインストールする）。
+#
+#   なぜ必要か:
+#     models.py は SQLAlchemy の Mapped[str | None] を使っている。
+#     この注釈は実行時に評価されるため、Python 3.9 では TypeError になる。
+#     しかも pip は import しないので **ビルドは成功してしまい**、
+#     リクエストが来た瞬間に初めて落ちる。
+#     バージョンを明示して、その事故を起こさないようにする。
+
+[[source]]
+url = "https://pypi.org/simple"
+verify_ssl = true
+name = "pypi"
+
+[requires]
+python_version = "3.12"
